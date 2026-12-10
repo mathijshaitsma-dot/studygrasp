@@ -4,8 +4,16 @@
 // 2) Fallback: de beste beschikbare browserstem (Web Speech API), voor als de
 //    backend niet bereikbaar is of geen internet heeft.
 import { API_BASE } from "./config.js";
+import { getToken } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
 import { uiLocale } from "./i18n.js";
+
+// /tts en /tts-marks zijn accountroutes: zonder deze header antwoordt de backend met
+// 401 en viel voorlezen stilletjes terug op de browserstem.
+function speechHeaders() {
+  const token = getToken();
+  return { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+}
 
 const LANG_MAP = {
   Nederlands: "nl-NL", English: "en-US",
@@ -203,7 +211,7 @@ export function prewarmSpeech(markdown, language) {
   if (!text) return;
   const locale = LANG_MAP[language] || uiLocale();
   fetch(`${API_BASE}/tts-marks`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: speechHeaders(),
     body: JSON.stringify({ text, language: locale }),
   }).catch(() => {});
 }
@@ -235,7 +243,7 @@ function stopHighlight() {
 async function fetchMarks(text, locale) {
   try {
     const r = await fetch(`${API_BASE}/tts-marks`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: speechHeaders(),
       body: JSON.stringify({ text, language: locale }),
     });
     if (r.ok) return (await r.json()).marks || [];
@@ -260,7 +268,10 @@ function startHighlight(root, marks, blockStarts, my) {
   // gescheiden door één spatie — net als de blokken in speechFromMarkdown).
   const markStartChar = [];
   let mc = 0;
-  for (const m of marks) { markStartChar.push(mc); mc += norm(m.w).length + 1; }
+  for (const m of marks) {
+    markStartChar.push(Number.isInteger(m.c) ? m.c : mc);
+    mc = (Number.isInteger(m.c) ? m.c : mc) + norm(m.w).length + 1;
+  }
   // Voor elk blok: welke mark dekt zijn startkarakter?
   //
   // Eén voorgelezen zin kan méérdere blokken omspannen: een introzin die op een
@@ -361,7 +372,7 @@ export async function speak(markdown, language, onEnd, onStart, highlightRoot) {
     if (my !== session) return;
     const resp = await fetch(`${API_BASE}/tts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: speechHeaders(),
       body: JSON.stringify({ text, language: locale }),
     });
     if (my !== session) return; // ondertussen gestopt of opnieuw gestart

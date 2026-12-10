@@ -33,6 +33,15 @@ export function tList(key) {
 const DICT = {
   /* ================================ NL ================================ */
   nl: {
+    lesson_title: "Docentmodus", lesson_tip: "Laat het college voordragen met aanwijzingen op de dia",
+    lesson_language: "Taal van de les", lesson_voice: "Stem van de docent", lesson_speed: "Afspeelsnelheid",
+    lesson_continue: "Volgende dia automatisch", lesson_preparing: "Les voorbereiden…", lesson_finished: "Einde van het college",
+    lesson_play: "Afspelen", lesson_pause: "Pauzeren", lesson_back: "5 seconden terug", lesson_forward: "5 seconden verder",
+    lesson_prev_scene: "Vorige uitleg", lesson_next_scene: "Volgende uitleg", lesson_replay: "Deze uitleg opnieuw",
+    lesson_seek: "Positie in de uitleg", lesson_notes_title: "Op het bord", lesson_transcript_title: "Wat de docent zegt",
+    lesson_jump_sentence: "Spring naar deze zin", lesson_voice_heavy: "Mooiere stem, maar de eerste keer langzamer voorbereid",
+    lesson_press_play: "Klik op afspelen om het college te starten.",
+    lesson_ask_ph: "Vraag door over deze uitleg, bijvoorbeeld: waarom geldt dit?",
     exercise_steps: "Denkstappen",
     exercise_all_pages: "Alle pagina’s",
     exercise_hint: "Tip", exercise_show_answer: "Toon antwoord", exercise_resize: "Verdeling tussen document en vragen aanpassen", exercise_preview: "Dia vergroten", exercise_return: "Terug naar opgave",
@@ -266,6 +275,7 @@ const DICT = {
     locate_none_widen: "Niets in dit college — zet 'zoek breder in het hele vak' aan.",
     search_wider: "Zoek breder in het hele vak",
     exercise_help: "Hulp bij deze opgave", exercise_help_ph: "Wat snap je niet? (optioneel)", exercise_help_go: "Vraag hulp",
+    exercise_ask: "Stel een vraag", exercise_ask_ph: "Bijvoorbeeld: leg dit specifieke deel uit, of hoe zat dit ook alweer?", exercise_followup_ph: "Vraag door over de uitleg, bijvoorbeeld: waarom geldt dit?",
     exercise_parsing: "Vragen herkennen…", exercise_questions_title: "Vragen", whole_exercise: "Hele opgave", exercise_page: "Pagina {n}",
     qa_simpler: "Leg simpeler uit",
     qa_simpler_p: "Leg dit nog simpeler uit, in heel eenvoudige taal en met een alledaags voorbeeld.",
@@ -484,6 +494,15 @@ const DICT = {
 
   /* ================================ EN ================================ */
   en: {
+    lesson_title: "Lecture mode", lesson_tip: "Let the lecture be taught aloud with pointers on the slide",
+    lesson_language: "Lecture language", lesson_voice: "Teacher voice", lesson_speed: "Playback speed",
+    lesson_continue: "Continue to next slide", lesson_preparing: "Preparing the lesson…", lesson_finished: "End of the lecture",
+    lesson_play: "Play", lesson_pause: "Pause", lesson_back: "Back 5 seconds", lesson_forward: "Forward 5 seconds",
+    lesson_prev_scene: "Previous point", lesson_next_scene: "Next point", lesson_replay: "Replay this point",
+    lesson_seek: "Position in the explanation", lesson_notes_title: "On the board", lesson_transcript_title: "What the teacher says",
+    lesson_jump_sentence: "Jump to this sentence", lesson_voice_heavy: "Richer voice, but slower to prepare the first time",
+    lesson_press_play: "Press play to start the lecture.",
+    lesson_ask_ph: "Ask about this explanation, for example: why is this true?",
     exercise_steps: "Worked solution",
     exercise_all_pages: "All pages",
     exercise_hint: "Hint", exercise_show_answer: "Show answer", exercise_resize: "Resize document and questions", exercise_preview: "Enlarge slide", exercise_return: "Back to exercise",
@@ -712,6 +731,7 @@ const DICT = {
     locate_none_widen: "Nothing in this lecture — turn on 'search the whole subject'.",
     search_wider: "Search the whole subject",
     exercise_help: "Help with this exercise", exercise_help_ph: "What are you stuck on? (optional)", exercise_help_go: "Get help",
+    exercise_ask: "Ask a question", exercise_ask_ph: "For example: explain this specific part, or remind me how this works.", exercise_followup_ph: "Ask about the explanation, for example: why is this true?",
     exercise_parsing: "Detecting questions…", exercise_questions_title: "Questions", whole_exercise: "Whole exercise", exercise_page: "Page {n}",
     qa_simpler: "Explain more simply",
     qa_simpler_p: "Explain this even more simply, in very plain language and with an everyday example.",
@@ -925,6 +945,15 @@ const DICT = {
 
   /* ================================ DE ================================ */
   de: {
+    lesson_title: "Vorlesungsmodus", lesson_tip: "Die Folie mit gesprochener Erklärung und Hinweisen ansehen",
+    lesson_language: "Unterrichtssprache", lesson_voice: "Stimme der Lehrkraft", lesson_speed: "Geschwindigkeit",
+    lesson_continue: "Nächste Folie automatisch", lesson_preparing: "Lektion wird vorbereitet…", lesson_finished: "Ende der Vorlesung",
+    lesson_play: "Abspielen", lesson_pause: "Pause", lesson_back: "5 Sekunden zurück", lesson_forward: "5 Sekunden vor",
+    lesson_prev_scene: "Vorheriger Punkt", lesson_next_scene: "Nächster Punkt", lesson_replay: "Diesen Punkt wiederholen",
+    lesson_seek: "Position in der Erklärung", lesson_notes_title: "An der Tafel", lesson_transcript_title: "Was die Lehrkraft sagt",
+    lesson_jump_sentence: "Zu diesem Satz springen", lesson_voice_heavy: "Schönere Stimme, beim ersten Mal langsamer",
+    lesson_press_play: "Auf Abspielen klicken, um die Vorlesung zu starten.",
+    lesson_ask_ph: "Frage zu dieser Erklärung, zum Beispiel: Warum gilt das?",
     exercise_steps: "Lösungsweg",
     exercise_all_pages: "Alle Seiten",
     exercise_hint: "Tipp", exercise_show_answer: "Antwort zeigen", exercise_resize: "Dokument und Fragen aufteilen", exercise_preview: "Folie vergrößern", exercise_return: "Zurück zur Aufgabe",
@@ -1153,6 +1182,7 @@ const DICT = {
     locate_none_widen: "Nichts in dieser Vorlesung — aktiviere 'im ganzen Fach suchen'.",
     search_wider: "Im ganzen Fach suchen",
     exercise_help: "Hilfe bei dieser Aufgabe", exercise_help_ph: "Wobei hakt es? (optional)", exercise_help_go: "Hilfe holen",
+    exercise_ask: "Frage stellen", exercise_ask_ph: "Zum Beispiel: Erkläre diesen Teil genauer.", exercise_followup_ph: "Frage zur Erklärung weiter, zum Beispiel: Warum gilt das?",
     exercise_parsing: "Fragen erkennen…", exercise_questions_title: "Fragen", whole_exercise: "Ganze Aufgabe", exercise_page: "Seite {n}",
     qa_simpler: "Einfacher erklären",
     qa_simpler_p: "Erkläre das noch einfacher, in ganz einfacher Sprache und mit einem Alltagsbeispiel.",
@@ -1366,6 +1396,15 @@ const DICT = {
 
   /* ================================ FR ================================ */
   fr: {
+    lesson_title: "Mode cours", lesson_tip: "Écouter le cours expliqué avec des annotations sur la diapositive",
+    lesson_language: "Langue du cours", lesson_voice: "Voix de l’enseignant", lesson_speed: "Vitesse",
+    lesson_continue: "Diapositive suivante en continu", lesson_preparing: "Préparation du cours…", lesson_finished: "Fin du cours",
+    lesson_play: "Lecture", lesson_pause: "Pause", lesson_back: "5 secondes en arrière", lesson_forward: "5 secondes en avant",
+    lesson_prev_scene: "Point précédent", lesson_next_scene: "Point suivant", lesson_replay: "Revoir ce point",
+    lesson_seek: "Position dans l’explication", lesson_notes_title: "Au tableau", lesson_transcript_title: "Ce que dit l’enseignant",
+    lesson_jump_sentence: "Aller à cette phrase", lesson_voice_heavy: "Voix plus riche, mais plus lente la première fois",
+    lesson_press_play: "Clique sur lecture pour commencer le cours.",
+    lesson_ask_ph: "Pose une question sur cette explication, par exemple : pourquoi est-ce vrai ?",
     exercise_steps: "Étapes de résolution",
     exercise_all_pages: "Toutes les pages",
     exercise_hint: "Indice", exercise_show_answer: "Voir la réponse", exercise_resize: "Redimensionner les panneaux", exercise_preview: "Agrandir la diapositive", exercise_return: "Retour à l’exercice",
@@ -1594,6 +1633,7 @@ const DICT = {
     locate_none_widen: "Rien dans ce cours — active « chercher dans toute la matière ».",
     search_wider: "Chercher dans toute la matière",
     exercise_help: "Aide pour cet exercice", exercise_help_ph: "Qu'est-ce qui bloque ? (facultatif)", exercise_help_go: "Demander de l'aide",
+    exercise_ask: "Poser une question", exercise_ask_ph: "Par exemple : explique cette partie précise.", exercise_followup_ph: "Pose une question sur cette explication.",
     exercise_parsing: "Détection des questions…", exercise_questions_title: "Questions", whole_exercise: "Tout l'exercice", exercise_page: "Page {n}",
     qa_simpler: "Explique plus simplement",
     qa_simpler_p: "Explique cela encore plus simplement, avec des mots très simples et un exemple du quotidien.",
@@ -1807,6 +1847,15 @@ const DICT = {
 
   /* ================================ ES ================================ */
   es: {
+    lesson_title: "Modo clase", lesson_tip: "Escucha la clase explicada con anotaciones en la diapositiva",
+    lesson_language: "Idioma de la clase", lesson_voice: "Voz del profesor", lesson_speed: "Velocidad",
+    lesson_continue: "Siguiente diapositiva automáticamente", lesson_preparing: "Preparando la clase…", lesson_finished: "Fin de la clase",
+    lesson_play: "Reproducir", lesson_pause: "Pausa", lesson_back: "5 segundos atrás", lesson_forward: "5 segundos adelante",
+    lesson_prev_scene: "Punto anterior", lesson_next_scene: "Punto siguiente", lesson_replay: "Repetir este punto",
+    lesson_seek: "Posición en la explicación", lesson_notes_title: "En la pizarra", lesson_transcript_title: "Lo que dice el profesor",
+    lesson_jump_sentence: "Ir a esta frase", lesson_voice_heavy: "Voz más rica, pero más lenta la primera vez",
+    lesson_press_play: "Pulsa reproducir para empezar la clase.",
+    lesson_ask_ph: "Pregunta sobre esta explicación, por ejemplo: ¿por qué es así?",
     exercise_steps: "Pasos de resolución",
     exercise_all_pages: "Todas las páginas",
     exercise_hint: "Pista", exercise_show_answer: "Mostrar respuesta", exercise_resize: "Ajustar los paneles", exercise_preview: "Ampliar diapositiva", exercise_return: "Volver al ejercicio",
@@ -2035,6 +2084,7 @@ const DICT = {
     locate_none_widen: "Nada en esta clase — activa 'buscar en toda la asignatura'.",
     search_wider: "Buscar en toda la asignatura",
     exercise_help: "Ayuda con este ejercicio", exercise_help_ph: "¿Qué no entiendes? (opcional)", exercise_help_go: "Pedir ayuda",
+    exercise_ask: "Haz una pregunta", exercise_ask_ph: "Por ejemplo: explica esta parte concreta.", exercise_followup_ph: "Pregunta más sobre esta explicación.",
     exercise_parsing: "Detectando preguntas…", exercise_questions_title: "Preguntas", whole_exercise: "Ejercicio completo", exercise_page: "Página {n}",
     qa_simpler: "Explícalo más fácil",
     qa_simpler_p: "Explica esto aún más fácil, con lenguaje muy sencillo y un ejemplo cotidiano.",

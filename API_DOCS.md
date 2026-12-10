@@ -189,6 +189,28 @@ Body: `{ file_hash, page_index, box: { x, y, width, height }, question?, languag
 De AI krijgt de volledige dia als context plus de uitsnede, en antwoordt alleen
 over het gemarkeerde deel. Zelfde SSE-formaat als `/explain`.
 
+### `POST /lesson` — docentmodus
+Body: `{ file_hash, page_index, language="nl-NL" }`. Response:
+`{ scenes: [{ narration, note, marks: [{ kind, boxes, at }] }], page_index, language }`.
+Eén dia wordt een reeks scenes: `narration` is wat de docent zegt, `note` wat hij op het
+bord schrijft, en `marks` wat hij aanwijst. `kind` is `underline`, `circle` of `arrow`;
+`boxes` zijn kaders in fracties van de dia (`[links, boven, rechts, onder]`), en `at` is
+de zin van de uitleg waarbij het potlood begint te tekenen. De uitleg van de vorige dia
+gaat als context mee, zodat het college doorloopt. Het plan wordt gecachet per dia, taal
+en promptversie; daarna wordt de audio van de eerste scenes alvast gemaakt.
+
+### `POST /lesson/audio` — de stem van de docent
+Body: `{ text, language="nl-NL", voice? }`. Response: een WAV-bestand, met de zinstijden
+in de header `X-Speech-Marks` als `[[start_ms, tekstpositie, lengte], ...]` — daarmee
+loopt het markeren van de zin en het tekenen van het potlood gelijk met de stem.
+Spreken gebeurt lokaal met Piper (geen netwerk, geen kosten); zonder geïnstalleerde stem
+volgt `422 TTS_UNAVAILABLE`. Maximaal 60 aanvragen per minuut per account.
+
+### `GET /lesson/voices`
+Response: `{ voices: { "nl": [{ id, label, default, heavy }], ... } }` — alleen de stemmen
+die op deze server geïnstalleerd zijn. `heavy` markeert een stem die trager klinkt dan
+realtime op een gewone CPU.
+
 ### `GET /search?q=...&file_hash=&limit=20`
 Zoekt door de tekst van al je documenten (of één document). Response:
 `{ ok, results: [{ file_hash, file_name, page_index, label, snippet, image_url }] }`, beste match eerst.

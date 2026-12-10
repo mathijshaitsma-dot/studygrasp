@@ -1,0 +1,104 @@
+/* Docentmodus. Het bord (de dia met het potlood) is de hoofdrol: de bediening eronder
+   en het paneel ernaast blijven rustig en vallen weg tegen de dia. */
+.lesson-room { width: 100%; overflow: auto; padding: clamp(12px, 2.5vw, 30px); }
+
+.lesson-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin: 0 auto 14px; max-width: 1460px; }
+.lesson-slide-title { font-size: 14px; color: var(--text-soft); }
+.lesson-nav .lesson-voice-row { margin-inline-start: auto; }
+.lesson-voice-row { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.lesson-voice-row[hidden] { display: none; }
+.lesson-voice { max-width: 14rem; }
+.lesson-nav select { font-size: 13px; }
+.lesson-nav select.field { padding: 7px 10px; width: auto; max-width: 11rem; flex: 0 0 auto; }
+.lesson-auto { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-soft); }
+
+.lesson-layout { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(280px, 1fr);
+  gap: 18px; max-width: 1460px; margin: auto; align-items: start; }
+.lesson-stage { background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px; display: grid; justify-items: center;
+  gap: 10px; min-width: 0; }
+.lesson-board { position: relative; max-width: 100%; width: fit-content; line-height: 0;
+  border-radius: var(--radius-sm); overflow: visible; background: var(--slide-bg); }
+.lesson-board img { display: block; max-width: 100%; max-height: 70vh; width: auto; height: auto;
+  border-radius: var(--radius-sm); }
+
+/* ---------- het potlood ---------- */
+.lesson-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+  pointer-events: none; }
+.lesson-ink path { fill: none; stroke-linecap: round; stroke-linejoin: round;
+  vector-effect: non-scaling-stroke; }
+/* Een lichte halo onder de streep: ook op een donkere dia of over tekst blijft het
+   potloodspoor leesbaar, zonder dat het als een digitale marker gaat ogen. */
+.lesson-ink .ink-halo { stroke: rgba(255, 255, 255, .38); stroke-width: 5px; }
+.lesson-ink .ink-line { stroke: #2f3642; stroke-width: 2.3px; opacity: .92; }
+.lesson-ink .ink-grain { stroke: #2f3642; stroke-width: 1.1px; opacity: .42;
+  transform: translate(1.1px, 1.2px); }
+.lesson-ink .ink-past { opacity: .4; }
+.lesson-ink .ink-pencil { filter: drop-shadow(0 2px 2px rgba(10, 14, 24, .35)); }
+.lesson-ink .ink-tip { fill: #f0dcc0; }
+.lesson-ink .ink-wood { fill: #3b4150; }
+.lesson-ink .ink-body { fill: #e8a33c; }
+.lesson-ink .ink-ferrule { fill: #b9bec9; }
+.lesson-ink .ink-eraser { fill: #e2857d; }
+
+/* ---------- bediening ---------- */
+.lesson-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%;
+  padding: 2px 4px 4px; }
+.lesson-play { min-width: 112px; }
+.lesson-bar .btn { font-size: 13px; padding: 7px 10px; }
+.lesson-seek { appearance: none; -webkit-appearance: none; flex: 1 1 110px; min-width: 70px;
+  height: 6px; border-radius: 999px; background: var(--surface-3, var(--border));
+  border: 0; cursor: pointer; }
+.lesson-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); }
+.lesson-seek::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--surface); }
+.lesson-seek:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 3px; }
+.lesson-time, .lesson-counter { font-size: 12.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lesson-counter { min-width: 3.4rem; text-align: center; }
+.lesson-rate { font-size: 12.5px; padding: 6px 8px; }
+
+/* ---------- paneel ---------- */
+.lesson-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding-bottom: 18px; }
+.lesson-panel-title { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted); margin: 6px 0 0; font-weight: 600; }
+.lesson-notes { display: grid; gap: 4px; }
+.lesson-note { font: inherit; font-size: 13.5px; text-align: start; border: 0;
+  border-inline-start: 3px solid var(--border); background: transparent; color: var(--text-soft);
+  padding: 6px 12px; cursor: pointer; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.lesson-note:hover { background: var(--surface-2); color: var(--text); }
+.lesson-note[aria-current] { border-color: var(--accent); color: var(--text); font-weight: 650;
+  background: var(--accent-soft); }
+.lesson-transcript { line-height: 1.6; margin: 0; color: var(--text-soft); font-size: 14px; }
+.lesson-sentence { cursor: pointer; border-radius: 4px; padding: 1px 2px; margin: 0 -2px;
+  transition: background .18s var(--ease), color .18s var(--ease); }
+.lesson-sentence:hover { background: var(--surface-2); }
+.lesson-sentence.now { background: var(--accent-soft); color: var(--text); font-weight: 500;
+  box-shadow: inset 0 -2px 0 var(--accent-border); }
+.lesson-status { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px; }
+.lesson-status:empty { display: none; }
+
+.lesson-chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
+  align-items: start; margin-top: 4px; }
+.lesson-chat[hidden] { display: none; }
+.lesson-messages { grid-column: 1 / -1; overflow-wrap: anywhere; display: grid; gap: 10px; }
+.lesson-messages:empty { display: none; }
+.lesson-exchange { border-inline-start: 2px solid var(--border); padding-inline-start: 10px; }
+.lesson-exchange strong { display: block; font-size: 13px; margin-bottom: 4px; }
+
+@media (max-width: 860px) {
+  .lesson-layout { grid-template-columns: 1fr; }
+  .lesson-board img { max-height: 46vh; }
+  .lesson-nav .lesson-voice-row { margin-inline-start: 0; }
+  .lesson-nav { gap: 8px; }
+  .lesson-play { min-width: 0; }
+  .lesson-play-label { display: none; }
+  .lesson-seek { flex-basis: 100%; order: 10; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lesson-sentence { transition: none; }
+}

@@ -12,6 +12,7 @@ google-genai==2.6.0
 requests==2.33.1
 stripe==15.6.1
 edge-tts==7.2.8
+piper-tts==1.9.0
 pytest==9.1.1
 httpx==0.28.1
 # Wordt pas gebruikt wanneer SUPABASE_URL en SUPABASE_SERVICE_ROLE_KEY zijn

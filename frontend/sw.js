@@ -1,11 +1,11 @@
 // Service worker: maakt de app installeerbaar en bewaart alleen de statische
 // app-shell. Accountdata, documenten, dia's en API-antwoorden mogen nooit in
 // deze gedeelde cache terechtkomen; die moeten altijd van de backend komen.
-const CACHE_VERSION = "sc-cache-v122";
+const CACHE_VERSION = "sc-cache-v125";
 
 const APP_SHELL = [
   "./", "./index.html", "./manifest.json",
-  "./css/app.css",
+  "./css/app.css", "./css/lesson.css",
   "./icons/icon-192.png", "./icons/icon-512.png",
   "./branding/favicon.svg", "./branding/favicon-32.png",
   "./branding/studygrasp-symbol.svg",
@@ -26,7 +26,7 @@ const APP_SHELL = [
   "./js/views/quiz.js", "./js/views/study.js", "./js/views/summary.js", "./js/views/privacy.js",
   "./js/views/quick.js", "./js/views/wordlist.js", "./js/views/exercises.js", "./js/views/billing.js",
   "./js/views/login.js", "./js/views/admin.js", "./js/views/overview.js", "./js/views/smartanswer.js",
-  "./js/views/shared.js",
+  "./js/views/shared.js", "./js/views/lesson.js", "./js/lesson-pencil.js",
 ];
 
 // De KaTeX-woff2-fonts (same-origin, vendor/fonts/) worden bij eerste gebruik

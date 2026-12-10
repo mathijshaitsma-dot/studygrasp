@@ -17,6 +17,7 @@ import { guestLoginButton, loginRequiredAction, openSettings, navigate, setFocus
 import { mountSummary } from "./summary.js";
 import { mountQuiz } from "./quiz.js";
 import { mountFlashcards } from "./flashcards.js";
+import { mountLesson } from "./lesson.js";
 import { mountExam } from "./exam.js";
 import { mountExercises } from "./exercises.js";
 import { exerciseReturn, saveExerciseReturn } from "../exercise-navigation.js";
@@ -74,6 +75,7 @@ export async function renderWorkspace(root, fileHash, tab = "study", pageOverrid
   // dit ook op dat "Overhoren" en "Tentamen" op elkaar lijken.
   const tabsDef = [
     ["study", "book", t("tab_study"), t("tab_study_tip")],
+    ["lesson", "play", t("lesson_title"), t("lesson_tip")],
     ["summary", "summary", t("tab_summary"), t("tab_summary_tip")],
     ["quiz", "quiz", t("tab_quiz"), t("tab_quiz_tip")],
     ["exam", "cap", t("tab_exam"), t("tab_exam_tip")],
@@ -109,6 +111,7 @@ export async function renderWorkspace(root, fileHash, tab = "study", pageOverrid
     if (ctx.mobileStudyOptionsHost) ctx.mobileStudyOptionsHost.hidden = tKey !== "study";
     main.replaceChildren();
     if (tKey === "study") mountStudy(main, ctx);
+    else if (tKey === "lesson") mountLesson(main, ctx);
     else if (tKey === "summary") mountSummary(main, ctx);
     else if (tKey === "quiz") mountQuiz(main, ctx);
     else if (tKey === "exam") mountExam(main, { scope: { file_hash: fileHash }, name: doc.file_name });

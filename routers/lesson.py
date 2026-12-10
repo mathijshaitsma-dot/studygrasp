@@ -1,0 +1,344 @@
+"""Docentmodus: één doorlopend college over de dia's, met aanwijzingen op het bord.
+
+Per dia maakt de AI een lesplan: een paar scenes die elkaar opvolgen. Elke scene
+bestaat uit wat de docent zégt (narration), wat hij op het bord zet (note) en wat hij
+aanwijst (marks). Een aanwijzing is óf een genummerde tekstregel van de dia — die
+komen uit de PDF, dus het potlood staat exact op de goede plek, ook bij een gedraaide
+pagina — óf een eigen kader voor een figuur. `at` zegt bij welke zin van de uitleg het
+potlood begint te tekenen, zodat het aanwijzen samenvalt met het woord.
+
+De uitleg van de vorige dia gaat mee als context: zo begint een dia niet elke keer bij
+nul, maar bouwt het college verder, precies zoals een docent dat doet.
+"""
+import json
+import re
+from typing import Literal
+
+import fitz
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+
+import auth
+import core
+import lesson_voice
+from routers import lesson_speech
+
+router = APIRouter()
+
+PLAN_VERSION = "lesson-v11"
+LANGUAGE_NAMES = {"nl": "Dutch (Nederlands)", "en": "English", "fr": "French (français)",
+                  "de": "German (Deutsch)", "es": "Spanish (español)"}
+MAX_PREVIOUS_CHARS = 1200
+PAGE_NUMBER = re.compile(r"[0-9ivxIVX]+[.)]?")
+
+
+class LessonRequest(BaseModel):
+    file_hash: str
+    page_index: int = Field(ge=0)
+    language: str = Field(default="nl-NL", max_length=80)
+
+
+class Mark(BaseModel):
+    anchor: int = -1
+    anchor_end: int = -1
+    # [ymin, xmin, ymax, xmax] op een schaal van 0 tot 1000: precies de notatie waarin
+    # de visuele modellen getraind zijn om coördinaten te geven. Met fracties (0-1) in
+    # leesvolgorde zaten de kaders er regelmatig naast.
+    box_2d: list[int] = Field(default_factory=list, max_length=4)
+    kind: Literal["underline", "circle", "arrow", "none"] = "underline"
+    at: int = 0
+
+
+class Scene(BaseModel):
+    narration: str = Field(min_length=1, max_length=1200)
+    note: str = Field(min_length=1, max_length=120)
+    # Verplicht, met kind "none" als uitweg. Als optionele lijst liet het model het
+    # aanwijzen gewoon weg, en dan praat de docent zonder iets te laten zien.
+    marks: list[Mark] = Field(min_length=1, max_length=3)
+
+
+class Lesson(BaseModel):
+    scenes: list[Scene] = Field(min_length=1, max_length=6)
+
+
+def text_targets(page):
+    """De aanwijsbare onderdelen van een dia: tekstregels én figuren.
+
+    Door de figuren mee te nummeren hoeft het model geen coördinaten te verzinnen —
+    het wijst een nummer aan en het kader klopt per definitie. Dat scheelt precies de
+    fout waarbij een cirkel naast de afbeelding belandt.
+    """
+    bounds = page.rect
+    targets = []
+    blocks = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+    for block in blocks:
+        for line in block.get("lines", []):
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            rect = (fitz.Rect(line["bbox"]) * page.rotation_matrix) & bounds
+            if text and not rect.is_empty and not _page_number(text, rect, bounds):
+                targets.append({"text": text[:500], "box": [
+                    rect.x0 / bounds.width, rect.y0 / bounds.height,
+                    rect.x1 / bounds.width, rect.y1 / bounds.height], "figure": False})
+    figures = []
+    for info in page.get_image_info():
+        rect = (fitz.Rect(info["bbox"]) * page.rotation_matrix) & bounds
+        area = rect.get_area() / max(1.0, bounds.get_area())
+        if 0.02 < area < 0.96:                 # geen logo's, geen volledige achtergrond
+            figures.append(rect)
+    # Grafieken in dia's zijn meestal gétekend, niet geplakt: zonder deze regel heeft zo'n
+    # dia geen enkel figuur om aan te wijzen en praat de docent over een grafiek terwijl
+    # het potlood een tekstregel onderstreept.
+    for rect in _drawing_clusters(page):
+        rect = rect & bounds
+        area = rect.get_area() / max(1.0, bounds.get_area())
+        if 0.02 < area < 0.8 and not any(overlap(rect, other) > 0.6 for other in figures):
+            figures.append(rect)
+    lines = [fitz.Rect(t["box"][0] * bounds.width, t["box"][1] * bounds.height,
+                       t["box"][2] * bounds.width, t["box"][3] * bounds.height) for t in targets]
+    for rect in sorted(figures, key=lambda r: -r.get_area()):
+        # Een balk áchter de titel is geen figuur: wie die omcirkelt, trekt een streep
+        # dwars over de dia. Tekst die bijna de hele vorm vult, verraadt zo'n balk —
+        # losse labels in een echte figuur vullen er maar een fractie van.
+        covered = sum((rect & line).get_area() for line in lines)
+        if covered > 0.55 * max(1.0, rect.get_area()):
+            continue
+        # Dia's stapelen vaak meerdere afbeeldingen op dezelfde plek. Twee nummers voor
+        # hetzelfde plaatje leveren twee cirkels over elkaar op; houd de grootste.
+        if any(overlap(rect, kept) > 0.6 for kept in (t["rect"] for t in targets if t["figure"])):
+            continue
+        targets.append({"text": "[FIGURE]", "rect": rect, "figure": True, "box": [
+            rect.x0 / bounds.width, rect.y0 / bounds.height,
+            rect.x1 / bounds.width, rect.y1 / bounds.height]})
+    return targets[:80]
+
+
+def _page_number(text: str, rect, bounds) -> bool:
+    """Het dianummer onderaan: een nummer in de lijst dat niemand ooit wil aanwijzen."""
+    return (len(text) <= 5 and PAGE_NUMBER.fullmatch(text) is not None
+            and rect.y0 / bounds.height > 0.88)
+
+
+def _drawing_clusters(page) -> list:
+    """Samenhangende tekeningen op de dia (een grafiek, een schema, een tabelkader)."""
+    try:
+        clusters = page.cluster_drawings()
+    except Exception:                          # oudere MuPDF, of een pagina die niet wil
+        return []
+    return [rect * page.rotation_matrix for rect in clusters]
+
+
+def overlap(first, second) -> float:
+    """Deel van het kleinste kader dat binnen het andere valt (0 = los, 1 = bedekt)."""
+    shared = (first & second).get_area()
+    smallest = min(first.get_area(), second.get_area())
+    return shared / smallest if smallest > 0 else 0.0
+
+
+def _box_same(first, second) -> float:
+    """Hoe sterk twee kaders samenvallen (0 = los, 1 = gelijk), als deel van hun totaal.
+
+    Niet `_box_overlap`: een pijltje ín een eerder omcirkelde figuur telt daar als
+    volledig overlappend, terwijl het juist een nieuw detail aanwijst.
+    """
+    wide = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+    high = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+    shared = wide * high
+    union = ((first[2] - first[0]) * (first[3] - first[1])
+             + (second[2] - second[0]) * (second[3] - second[1]) - shared)
+    return shared / union if union > 0 else 0.0
+
+
+def _box_overlap(first, second) -> float:
+    """Zelfde maat als `overlap`, maar op kaders in fracties."""
+    wide = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+    high = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+    shared = wide * high
+    smallest = min((first[2] - first[0]) * (first[3] - first[1]),
+                   (second[2] - second[0]) * (second[3] - second[1]))
+    return shared / smallest if smallest > 0 else 0.0
+
+
+def _valid_box(box) -> bool:
+    return (len(box) == 4 and all(isinstance(v, (int, float)) for v in box)
+            and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1)
+
+
+def _own_box(mark: Mark) -> list[float] | None:
+    """Het eigen kader van het model, omgerekend naar [links, boven, rechts, onder]."""
+    if len(mark.box_2d) != 4:
+        return None
+    top, left, bottom, right = (max(0.0, min(1000.0, float(v))) / 1000 for v in mark.box_2d)
+    box = [round(left, 4), round(top, 4), round(right, 4), round(bottom, 4)]
+    return box if _valid_box(box) else None
+
+
+def _mark_boxes(mark: Mark, targets: list[dict]) -> list[list[float]]:
+    """De kaders van één aanwijzing: één per tekstregel, of het eigen kader."""
+    own = _own_box(mark)
+    if 0 <= mark.anchor < len(targets):
+        target = targets[mark.anchor]
+        # Wijst het model één detail ín een figuur aan, dan is dat eigen kader veel
+        # scherper dan de hele plaat. Alleen overnemen als het er echt in ligt: zo
+        # vangen we een kader dat ernaast is gegokt op met de figuur zelf.
+        if target.get("figure") and own and _box_overlap(own, target["box"]) > 0.6:
+            return [own]
+        last = mark.anchor_end if mark.anchor <= mark.anchor_end < len(targets) else mark.anchor
+        last = min(last, mark.anchor + 3)            # geen halve dia onderstrepen
+        boxes = [targets[i]["box"] for i in range(mark.anchor, last + 1)]
+        if mark.kind in ("circle", "arrow") and len(boxes) > 1:
+            boxes = [[min(b[0] for b in boxes), min(b[1] for b in boxes),
+                      max(b[2] for b in boxes), max(b[3] for b in boxes)]]
+        return [box for box in boxes if _valid_box(box)]
+    return [own] if own else []
+
+
+def build_plan_prompt(*, language: str, file_name: str, page_label: str, page_index: int,
+                      total_pages: int, previous_summary: str, incremental: bool) -> str:
+    name = LANGUAGE_NAMES[lesson_voice.language_key(language)]
+    position = ("This is the opening slide of the lecture; welcome the student in one short clause "
+                "and start teaching immediately." if page_index == 0 else
+                "The lecture is already running; continue it without greeting the student again.")
+    if page_index + 1 >= total_pages:
+        position += (" This is the last slide: close with one or two sentences that tie the lecture "
+                     "together, without listing everything again.")
+    build_up = ("\nThis slide repeats almost all of the previous slide and only reveals a little more. "
+                "Give one bridging sentence and then teach only what is new.\n" if incremental else "")
+    previous = (f"\nWhat you already taught on the previous slide (build on it, never repeat it):\n"
+                f"{previous_summary}\n" if previous_summary else "")
+    return f"""You are the lecturer for "{file_name}", talking a single student through {page_label} {page_index + 1} of {total_pages}.
+Speak {name} the way a good teacher speaks out loud, not the way a textbook is written.
+{position}{build_up}{previous}
+Plan the moment as 1 to 6 scenes that follow each other. A title or section slide gets one short
+scene; a slide with one idea gets two or three; a dense slide with a formula or a graph may get up
+to six. Never pad: if the slide holds little, say little.
+
+For every scene write:
+- narration: exactly what you say out loud, 2 to 5 sentences. Teach instead of describing: name the
+  thing you are pointing at, say what it means, why it works that way, and what it lets the student
+  do or conclude. Use a concrete example or a number when it clarifies. Vary sentence length, use
+  everyday words for hard ideas, and let each scene follow on from the previous one with a real
+  connection ("that is exactly why...", "so if you halve this..."). Address the student directly.
+  Write what should be heard: no markdown, no bullet points, no headings, no stage directions,
+  no "on this slide you see", no repeated welcomes, no reading the slide out loud word for word.
+  Write numbers, symbols, formulas, units and abbreviations as a speaker says them
+  ("the fourth power of the radius", "one hundred and twenty millimetres of mercury").
+  Spell {name} with its own letters and accents (ä ö ü ß, é è ê ç, ñ, ï): never write
+  them as ae, oe, ue, ss or a bare vowel, because the voice reads exactly what is there.
+- note: 2 to 6 words, like what a teacher writes on the blackboard while saying this. No sentence.
+- marks: 1 to 3 things you point at with your pencil while you talk, in the order you point at them.
+  Pointing is half of teaching, so nearly every scene marks something. The numbered list below holds
+  every part of the slide you can point at: each text line, and each figure as "[FIGURE]".
+  Set anchor to the number of the part you mean (anchor_end as well when a sentence runs over
+  several lines). Use kind "underline" for a text line, kind "circle" for a figure or a region, and
+  kind "arrow" for a small detail inside a figure. A "[FIGURE]" number covers that whole picture:
+  ring it at most once in this whole slide, in the scene where you introduce it. Everywhere else —
+  one part of a figure, one curve, one axis, one label, one cell of a table — give your own
+  box_2d around just that part, as [ymin, xmin, ymax, xmax] on a 0 to 1000 scale over the whole
+  image, with y measured downward from the top. Look carefully and keep the box tight around what
+  you name. Never point twice at the same thing.
+  `at` is the zero-based number of the sentence in your narration during which the pencil draws:
+  point at something only while you are actually talking about it, so name it in that sentence.
+  Only on a bare title slide, or when you genuinely mean the whole slide, use a single mark with
+  kind "none".
+
+Never invent something that is not visible, never refer to an annotation the student cannot see, and
+if part of the slide is genuinely unreadable, say so plainly in the narration instead of guessing.
+Return only the JSON described by the schema."""
+
+
+def _previous_summary(req: LessonRequest, texts: list[str]) -> str:
+    """Wat de student net gehoord heeft: de scenes van de vorige dia, of anders de tekst."""
+    if req.page_index == 0:
+        return ""
+    cached = core.cache_store.get_json("ai_cache", plan_key(req.file_hash, req.page_index - 1, req.language))
+    if cached:
+        lines = [f"- {scene.get('note', '')}: {scene.get('narration', '')}"
+                 for scene in cached.get("scenes", [])]
+        return core.truncate(core.clean_text("\n".join(lines)), MAX_PREVIOUS_CHARS)
+    previous = texts[req.page_index - 1] if req.page_index - 1 < len(texts) else ""
+    return core.truncate(core.clean_text(previous), MAX_PREVIOUS_CHARS)
+
+
+def plan_key(file_hash: str, page_index: int, language: str) -> str:
+    return core.sha256_text(json.dumps(
+        [PLAN_VERSION, file_hash, page_index, lesson_voice.language_key(language)]))
+
+
+@router.post("/lesson")
+def lesson(req: LessonRequest, request: Request):
+    uid = auth.require_user_id(request)
+    meta = core.ensure_document_exists(uid, req.file_hash)
+    total_pages = int(meta.get("total_pages") or 0)
+    if req.page_index >= total_pages:
+        core.raise_api_error(400, "INVALID_PAGE_INDEX", "Deze dia bestaat niet.")
+    key = plan_key(req.file_hash, req.page_index, req.language)
+    # Eerst afrekenen (de unlock-sleutel maakt dezelfde dia daarna gratis), dan de
+    # cache: zo blijft de grens "AI pas na een bewuste login" overal dezelfde.
+    core.quota_gate(request, cost=1, unlock_key=f"lesson:{key}")
+    cached = core.cache_store.get_json("ai_cache", key)
+    if cached:
+        lesson_speech.prewarm([scene["narration"] for scene in cached["scenes"]], req.language)
+        return cached
+    payload = build_lesson(req, meta, total_pages)
+    core.cache_store.put_json("ai_cache", key, payload)
+    lesson_speech.prewarm([scene["narration"] for scene in payload["scenes"]], req.language)
+    return payload
+
+
+def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
+    """Het lesplan van één dia: vragen aan het model en de aanwijzingen nalopen."""
+    image = core.ensure_slide_image(req.file_hash, req.page_index, "ai")
+    if not image:
+        core.raise_api_error(422, "SLIDE_UNAVAILABLE", "Deze dia kan nog niet worden weergegeven.")
+    pdf = core.get_pdf_for_document(req.file_hash)
+    targets = []
+    if pdf:
+        with fitz.open(pdf) as doc:
+            targets = text_targets(doc[req.page_index])
+    file_type, texts = core.get_document_texts(req.file_hash)
+    slide_text = texts[req.page_index] if req.page_index < len(texts) else ""
+    previous_text = texts[req.page_index - 1] if 0 < req.page_index <= len(texts) - 1 else ""
+    prompt = build_plan_prompt(
+        language=req.language,
+        file_name=meta.get("file_name") or "dit college",
+        page_label=core.page_label_for(file_type),
+        page_index=req.page_index,
+        total_pages=total_pages,
+        previous_summary=_previous_summary(req, texts),
+        incremental=bool(previous_text) and core._looks_like_incremental_slide(previous_text, slide_text),
+    )
+    labels = json.dumps([t["text"] for t in targets], ensure_ascii=False)
+    result = core.generate_structured([core.Message(role="user", parts=[
+        core.image_part(image),
+        core.text_part("Parts of this slide you can point at, numbered from 0: " + labels)])],
+        prompt, Lesson, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
+
+    scenes = []
+    dropped = 0
+    drawn: list[list[float]] = []
+    for scene in result.scenes:
+        spoken = lesson_voice.sentences(scene.narration)
+        marks = []
+        for mark in scene.marks:
+            boxes = _mark_boxes(mark, targets) if mark.kind != "none" else []
+            if not boxes:
+                dropped += mark.kind != "none"
+                continue
+            # Hetzelfde kader nog een keer omcirkelen voegt niets toe: het staat al op
+            # het bord (lichter) van de vorige scene. Dit gebeurt vooral bij één grote
+            # figuur waar het model elke scene opnieuw naar wijst.
+            if any(_box_same(boxes[0], earlier) > 0.7 for earlier in drawn):
+                continue
+            drawn.append(boxes[0])
+            kind = mark.kind
+            # Een figuur onderstreep je niet; die cirkel je in.
+            if kind == "underline" and 0 <= mark.anchor < len(targets) and targets[mark.anchor].get("figure"):
+                kind = "circle"
+            marks.append({"kind": kind, "boxes": boxes,
+                          "at": max(0, min(mark.at, len(spoken) - 1))})
+        scenes.append({"narration": scene.narration.strip(), "note": scene.note.strip(), "marks": marks})
+    if dropped:
+        core.logger.info("Lesplan dia %s: %s aanwijzing(en) zonder geldig kader genegeerd",
+                         req.page_index + 1, dropped)
+    return {"scenes": scenes, "page_index": req.page_index,
+            "language": lesson_voice.language_key(req.language)}

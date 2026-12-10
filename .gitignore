@@ -29,3 +29,12 @@ temp_exports/
 # --- private migration exports (documents; never commit) ---
 *StudyGrasp*migratie*.zip
 *studygrasp*migration*.zip
+
+# --- lokale dev-inlog (nooit committen) ---
+LOCAL_LOGIN.md
+
+# --- scratch van test- en bouwrondes (geen broncode) ---
+tmp/
+.codex-build/
+.codex-output/
+.tmp-ci312/

@@ -17,6 +17,21 @@ venv\Scripts\python.exe -m uvicorn backend:app --port 8000
 venv\Scripts\python.exe frontend\serve.py 5173
 ```
 
+### Stemmen voor de docentmodus
+
+Installeer de pakketten uit `requirements.txt` en voer op Windows eenmalig
+`venv\Scripts\python.exe tools/install_lesson_voices.py` uit. Het script controleert
+de vijf Piper-modellen en bewaart de bijbehorende modelkaarten met bron en licentie
+in `cache/lesson-voices`. In Docker gebeurt dit tijdens de build. De lesstemmen
+werken daarna zonder netwerkverbinding. Voor het maken van het lesplan is een
+AI-verbinding nodig. In de docentmodus kies je zelf de taal en de stem.
+
+Wil je kunnen kiezen uit meer stemmen, voer het script dan uit met `--all`: dat
+haalt ook de alternatieve stemmen per taal op. Stemmen met `-high` in de naam
+klinken iets voller, maar rekenen op een gewone CPU trager dan realtime; ze staan
+daarom in de lijst gemarkeerd. Met `tools/measure_voice_pace.py` meet je het tempo
+van de geïnstalleerde stemmen op jouw machine.
+
 ### Environment-variabelen
 
 Kopieer [`.env.example`](.env.example) naar `.env` en vul aan. Zonder `.env` draait alles lokaal, alleen zonder AI-providers (geen uitleg/quiz/flashcards mogelijk) en zonder Supabase (cache blijft lokaal, overleeft geen deploy zonder persistente schijf). Minstens één AI-provider-key is nodig om de kernfunctionaliteit te testen.

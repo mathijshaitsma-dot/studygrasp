@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 # core importeren draait de config/logging-setup (load_dotenv, mkdir, provider-check).
 from core import logger, prune_derived_cache, prune_expired_guest_data
-from routers import documents, explain, study, wordlists, folders, exam, media, system, exercise, account, billing
+from routers import documents, explain, study, wordlists, folders, exam, media, system, exercise, lesson, lesson_speech, account, billing
 
 
 def _run_startup_maintenance() -> None:
@@ -67,6 +67,10 @@ app.add_middleware(
     allow_credentials=os.getenv("CORS_ALLOW_CREDENTIALS", "false").lower() == "true",
     allow_methods=["*"],
     allow_headers=["*"],
+    # De docentmodus leest de zinstijden van de stem uit een responseheader; zonder
+    # deze regel verbergt de browser die header bij een cross-origin aanvraag (de
+    # frontend op :5173, de API op :8000) en loopt het potlood niet mee.
+    expose_headers=["X-Speech-Marks"],
     # Zonder dit blokkeert Chrome (Private Network Access) verzoeken van een
     # publieke https-site (zoals een Lovable-app) naar localhost => "Failed to fetch".
     allow_private_network=True,
@@ -93,7 +97,7 @@ async def public_security_headers(request, call_next):
         "default-src 'self'; "
         "script-src 'self' https://accounts.google.com; "
         "style-src 'self' 'unsafe-inline' https://accounts.google.com; "
-        "font-src 'self'; img-src 'self' data: blob: https://*.googleusercontent.com; "
+        "media-src 'self' blob:; font-src 'self'; img-src 'self' data: blob: https://*.googleusercontent.com; "
         "connect-src 'self' https://accounts.google.com; "
         "frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; "
         "form-action 'self'; frame-ancestors 'none'",
@@ -108,7 +112,7 @@ async def public_security_headers(request, call_next):
     return response
 
 # Elke router bevat de endpoints van één domein; ze delen alles via core.
-for module in (account, billing, documents, explain, study, wordlists, folders, exam, media, system, exercise):
+for module in (account, billing, documents, explain, study, wordlists, folders, exam, media, system, exercise, lesson, lesson_speech):
     app.include_router(module.router)
 
 

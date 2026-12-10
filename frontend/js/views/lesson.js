@@ -1,0 +1,445 @@
+// Docentmodus: het college als film.
+//
+// Per dia maakt de backend een lesplan van een paar scenes. Deze speler laat ze in
+// elkaar overlopen: de stem praat, het potlood wijst aan wat op dat moment aan de orde
+// is, de aantekeningen vullen zich op het bord en de transcriptie leest mee. Terwijl
+// de student luistert wordt de volgende scene al ingesproken en — als "volgende dia
+// automatisch" aanstaat — de volgende dia al voorbereid, zodat er geen stiltes vallen.
+import { pencilBoard } from "../lesson-pencil.js";
+import { api } from "../api.js";
+import { createStreamRenderer } from "../markdown.js";
+import { el, icon } from "../util.js";
+import { t, uiLocale } from "../i18n.js";
+
+const LANGUAGES = { "nl-NL": "Nederlands", "en-GB": "English", "fr-FR": "Français",
+                    "de-DE": "Deutsch", "es-ES": "Español" };
+const SPEEDS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
+const KEYS = { language: "sc.lessonLanguage", voice: "sc.lessonVoice",
+               speed: "sc.lessonSpeed", auto: "sc.lessonAuto" };
+
+function recall(key, fallback = null) {
+  try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(key, String(value)); } catch { /* privémodus */ }
+}
+function clock(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const total = Math.max(0, Math.round(seconds));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+export function mountLesson(main, ctx) {
+  let page = Math.max(0, ctx.page);
+  let scenes = [];
+  let index = 0;
+  let revision = 0;
+  let timing = [];
+  let source = "";
+  let audioRequest = null;
+  let warm = null;              // de volgende scene wordt al ingesproken
+  let ahead = null;             // {page, promise} — de volgende dia wordt al voorbereid
+  let wantPlay = true;          // de student heeft de les lopen (of bewust gepauzeerd)
+  let sentences = [];           // spans van de transcriptie, voor meelezen en klikken
+  let voiceChoices = {};
+
+  let language = Object.keys(LANGUAGES).find(code => code.startsWith(uiLocale().slice(0, 2))) || "nl-NL";
+  const savedLanguage = recall(KEYS.language);
+  if (savedLanguage && Object.hasOwn(LANGUAGES, savedLanguage)) language = savedLanguage;
+  let voice = recall(KEYS.voice) || "";
+  let speed = Number(recall(KEYS.speed, "1")) || 1;
+  let auto = recall(KEYS.auto, "1") !== "0";
+
+  const audio = el("audio", { preload: "auto", "aria-label": t("lesson_title") });
+  const image = el("img", { alt: "", onload: () => pencil.fit(image) });
+  const pencil = pencilBoard(audio);
+  const board = el("div", { class: "lesson-board" }, image, pencil.layer);
+
+  // ---------- bediening ----------
+  const playButton = el("button", { class: "btn primary lesson-play", onclick: toggle },
+    icon("play"), el("span", { class: "lesson-play-label" }, t("lesson_play")));
+  const backButton = el("button", { class: "btn icon-btn", title: t("lesson_back"),
+    "aria-label": t("lesson_back"), onclick: () => nudge(-5) }, "−5s");
+  const forwardButton = el("button", { class: "btn icon-btn", title: t("lesson_forward"),
+    "aria-label": t("lesson_forward"), onclick: () => nudge(5) }, "+5s");
+  const previousScene = el("button", { class: "btn icon-btn", title: t("lesson_prev_scene"),
+    "aria-label": t("lesson_prev_scene"), onclick: () => step(-1) }, icon("left"));
+  const nextScene = el("button", { class: "btn icon-btn", title: t("lesson_next_scene"),
+    "aria-label": t("lesson_next_scene"), onclick: () => step(1) }, icon("right"));
+  const replay = el("button", { class: "btn icon-btn", title: t("lesson_replay"),
+    "aria-label": t("lesson_replay"), onclick: () => playScene(index) }, icon("refresh"));
+  const seek = el("input", { type: "range", class: "lesson-seek", min: 0, max: 1000, value: 0,
+    step: 1, "aria-label": t("lesson_seek"), oninput: () => {
+      if (Number.isFinite(audio.duration)) audio.currentTime = audio.duration * seek.value / 1000;
+    } });
+  const time = el("span", { class: "lesson-time" }, "0:00");
+  const counter = el("span", { class: "lesson-counter" });
+  const rate = el("select", { class: "lesson-rate", "aria-label": t("lesson_speed"),
+    onchange: () => { speed = Number(rate.value); audio.playbackRate = speed; remember(KEYS.speed, speed); } },
+    ...SPEEDS.map(value => el("option", { value, selected: value === speed }, value + "×")));
+  const bar = el("div", { class: "lesson-bar" }, playButton, backButton, forwardButton,
+    seek, time, previousScene, counter, nextScene, replay, rate);
+
+  // ---------- navigatie en instellingen ----------
+  const title = el("strong", { class: "lesson-slide-title" });
+  const previousPage = el("button", { class: "btn", onclick: () => loadPage(page - 1) },
+    icon("left"), t("prev"));
+  const nextPage = el("button", { class: "btn", onclick: () => loadPage(page + 1) },
+    t("next"), icon("right"));
+  const languageSelect = el("select", { class: "field", "aria-label": t("lesson_language"),
+    onchange: () => {
+      language = languageSelect.value;
+      remember(KEYS.language, language);
+      voice = "";
+      remember(KEYS.voice, "");
+      fillVoices();
+      loadPage(page);
+    } }, ...Object.entries(LANGUAGES).map(([code, label]) =>
+      el("option", { value: code, selected: code === language }, label)));
+  const voiceSelect = el("select", { class: "field lesson-voice", "aria-label": t("lesson_voice"),
+    onchange: () => {
+      voice = voiceSelect.value;
+      remember(KEYS.voice, voice);
+      playScene(index);
+    } });
+  const voiceRow = el("label", { class: "lesson-voice-row" }, icon("volume"), voiceSelect);
+  const autoBox = el("input", { type: "checkbox", checked: auto, onchange: () => {
+    auto = autoBox.checked;
+    remember(KEYS.auto, auto ? "1" : "0");
+  } });
+
+  // ---------- paneel ----------
+  const notes = el("div", { class: "lesson-notes" });
+  const transcript = el("p", { class: "lesson-transcript" });
+  const status = el("div", { class: "lesson-status", role: "status" });
+  const chat = lessonChat(ctx, () => ({ page, language, scene: scenes[index] }), pauseForQuestion);
+  const panel = el("aside", { class: "lesson-panel" },
+    el("h2", { class: "lesson-panel-title" }, t("lesson_notes_title")), notes,
+    el("h2", { class: "lesson-panel-title" }, t("lesson_transcript_title")), transcript,
+    status, chat.form);
+  const root = el("section", { class: "lesson-room" },
+    el("div", { class: "lesson-nav" }, previousPage, title, nextPage, voiceRow, languageSelect,
+      el("label", { class: "lesson-auto" }, autoBox, " ", t("lesson_continue"))),
+    el("div", { class: "lesson-layout" },
+      el("div", { class: "lesson-stage" }, board, bar, audio), panel));
+  main.append(root);
+
+  // =========================================================
+  // audio en scenes
+  // =========================================================
+  function active(ticket) { return root.isConnected && revision === ticket; }
+
+  function stopClip() {
+    ++revision;
+    audioRequest?.abort();
+    audioRequest = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    if (source) URL.revokeObjectURL(source);
+    source = "";
+    timing = [];
+  }
+
+  function clearWarm() { warm?.controller.abort(); warm = null; }
+
+  function report(error, retry) {
+    status.replaceChildren(document.createTextNode((error?.message || t("err_generic")) + " "),
+      el("button", { class: "btn", onclick: retry }, t("retry")));
+  }
+
+  function speech(scene, signal) {
+    return api.lessonAudio(scene.narration, language, voice, signal);
+  }
+
+  function prepareNextScene() {
+    const next = scenes[index + 1];
+    if (!next || warm || !root.isConnected) return;
+    const controller = new AbortController();
+    // Mislukken mag hier niets kosten: bij afspelen volgt een gewone poging met melding.
+    warm = { scene: next, controller, clip: speech(next, controller.signal).catch(() => null) };
+  }
+
+  function prepareNextPage() {
+    const target = page + 1;
+    if (!auto || target >= ctx.doc.total_pages || ahead?.page === target) return;
+    // Het lesplan van de volgende dia kost een AI-aanvraag; daarom alleen vooruit
+    // werken als de student het college echt laat doorlopen.
+    const plan = api.lesson({ file_hash: ctx.hash, page_index: target, language })
+      .then(result => {
+        api.lessonAudio(result.scenes[0]?.narration || "", language, voice).catch(() => null);
+        return result;
+      })
+      .catch(() => null);
+    ahead = { page: target, plan };
+  }
+
+  async function playScene(i, { play = true } = {}) {
+    if (!scenes[i]) return;
+    stopClip();
+    const ticket = revision;
+    wantPlay = play;
+    if (i !== index) pencil.keep();      // eerdere aanwijzingen blijven lichter staan
+    index = i;
+    renderNotes();
+    renderTranscript(scenes[i].narration, []);
+    seek.value = "0";
+    time.textContent = "0:00";
+    updateControls();
+    chat.form.hidden = false;
+    status.textContent = t("tts_loading");
+    const prepared = warm?.scene === scenes[i] ? warm : null;
+    if (prepared) { warm = null; audioRequest = prepared.controller; } else { clearWarm(); audioRequest = new AbortController(); }
+    try {
+      let clip = prepared ? await prepared.clip : null;
+      if (!active(ticket)) return;
+      if (!clip) clip = await speech(scenes[i], audioRequest.signal);
+      if (!active(ticket)) return;
+      timing = Array.isArray(clip.marks) ? clip.marks : [];
+      source = URL.createObjectURL(clip.blob);
+      audio.src = source;
+      audio.playbackRate = speed;
+      status.textContent = "";
+      renderTranscript(scenes[i].narration, timing);
+      pencil.show(scenes[i].marks || [], timing);
+      if (i + 1 >= scenes.length) prepareNextPage();
+      if (wantPlay) await audio.play();
+    } catch (error) {
+      if (!active(ticket) || error?.name === "AbortError") return;
+      if (error?.name === "NotAllowedError") {               // autoplay geblokkeerd
+        wantPlay = false;
+        status.textContent = t("lesson_press_play");
+        updateControls();
+        return;
+      }
+      report(error, () => playScene(i));
+    }
+  }
+
+  function step(direction) {
+    const target = index + direction;
+    if (scenes[target]) { playScene(target); return; }
+    if (direction > 0 && page + 1 < ctx.doc.total_pages) loadPage(page + 1);
+    else if (direction < 0 && page > 0) loadPage(page - 1, { last: true });
+  }
+
+  function nudge(seconds) {
+    if (!Number.isFinite(audio.duration)) return;
+    audio.currentTime = Math.min(audio.duration - 0.05, Math.max(0, audio.currentTime + seconds));
+  }
+
+  function toggle() {
+    if (!audio.getAttribute("src")) { playScene(index); return; }
+    if (audio.paused) { wantPlay = true; audio.play().catch(() => {}); }
+    else { wantPlay = false; audio.pause(); }
+  }
+
+  function pauseForQuestion() {
+    wantPlay = false;
+    audio.pause();
+  }
+
+  // =========================================================
+  // weergave
+  // =========================================================
+  function renderNotes() {
+    // Het bord vult zich terwijl de les vordert: alleen wat al gezegd is staat erop.
+    notes.replaceChildren(...scenes.slice(0, index + 1).map((scene, i) => el("button", {
+      class: "lesson-note", "aria-current": i === index ? "step" : null,
+      onclick: () => playScene(i),
+    }, scene.note)));
+  }
+
+  function renderTranscript(text, marks) {
+    sentences = [];
+    if (!marks.length) {
+      transcript.replaceChildren(text);
+      return;
+    }
+    const parts = [];
+    let cursor = 0;
+    for (const [ms, start, length] of marks) {
+      if (start > cursor) parts.push(text.slice(cursor, start));
+      const span = el("span", { class: "lesson-sentence", role: "button", tabindex: "0",
+        title: t("lesson_jump_sentence"),
+        onclick: () => { audio.currentTime = ms / 1000 + 0.02; if (audio.paused) toggle(); },
+        onkeydown: event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.currentTarget.click(); } },
+      }, text.slice(start, start + length));
+      sentences.push({ node: span, at: ms });
+      parts.push(span);
+      cursor = start + length;
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor));
+    transcript.replaceChildren(...parts);
+  }
+
+  function highlightSentence() {
+    if (!sentences.length) return;
+    const ms = audio.currentTime * 1000;
+    let current = 0;
+    for (let i = 0; i < sentences.length; i++) {
+      if (ms + 60 >= sentences[i].at) current = i; else break;
+    }
+    sentences.forEach((sentence, i) => sentence.node.classList.toggle("now", i === current));
+  }
+
+  function updateControls() {
+    const playing = !audio.paused && !!audio.getAttribute("src");
+    playButton.firstChild.replaceWith(icon(playing ? "pause" : "play"));
+    playButton.lastChild.textContent = playing ? t("lesson_pause") : t("lesson_play");
+    counter.textContent = scenes.length ? `${index + 1} / ${scenes.length}` : "";
+    previousScene.disabled = index === 0 && page === 0;
+    nextScene.disabled = index + 1 >= scenes.length && page + 1 >= ctx.doc.total_pages;
+    previousPage.disabled = page === 0;
+    nextPage.disabled = page + 1 >= ctx.doc.total_pages;
+  }
+
+  function fillVoices() {
+    const code = language.slice(0, 2);
+    const options = voiceChoices[code] || [];
+    voiceRow.hidden = options.length < 2;
+    voiceSelect.replaceChildren(...options.map(option => el("option", {
+      value: option.id, selected: option.id === voice || (!voice && option.default),
+      title: option.heavy ? t("lesson_voice_heavy") : null,
+    }, option.label + (option.heavy ? " ·" : ""))));
+  }
+
+  // =========================================================
+  // dia's
+  // =========================================================
+  async function loadPage(p, { last = false } = {}) {
+    if (p < 0 || p >= ctx.doc.total_pages) return;
+    const usePrepared = ahead?.page === p ? ahead.plan : null;
+    stopClip();
+    const ticket = revision;
+    clearWarm();
+    ahead = null;
+    chat.reset();
+    chat.form.hidden = true;
+    page = ctx.page = p;
+    scenes = [];
+    index = 0;
+    sentences = [];
+    title.textContent = `${t("slide_n", { n: p + 1 })} / ${ctx.doc.total_pages}`;
+    image.alt = title.textContent;
+    transcript.textContent = "";
+    notes.replaceChildren();
+    pencil.clear();
+    updateControls();
+    status.textContent = t("lesson_preparing");
+    try {
+      const [plan] = await Promise.all([
+        usePrepared ? usePrepared.then(result => result || api.lesson({ file_hash: ctx.hash, page_index: p, language }))
+                    : api.lesson({ file_hash: ctx.hash, page_index: p, language }),
+        api.setSlideImage(image, ctx.hash, p),
+      ]);
+      if (!active(ticket)) return;
+      scenes = plan.scenes || [];
+      if (!scenes.length) { status.textContent = t("lesson_finished"); return; }
+      await playScene(last ? scenes.length - 1 : 0, { play: wantPlay });
+    } catch (error) {
+      if (active(ticket)) report(error, () => loadPage(p, { last }));
+    }
+  }
+
+  // =========================================================
+  // gebeurtenissen
+  // =========================================================
+  audio.addEventListener("playing", () => { prepareNextScene(); updateControls(); });
+  audio.addEventListener("play", updateControls);
+  audio.addEventListener("pause", updateControls);
+  audio.addEventListener("loadedmetadata", () => { time.textContent = clock(audio.duration); });
+  audio.addEventListener("timeupdate", () => {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      seek.value = String(Math.round(audio.currentTime / audio.duration * 1000));
+      time.textContent = `${clock(audio.currentTime)} / ${clock(audio.duration)}`;
+    }
+    highlightSentence();
+  });
+  audio.addEventListener("ended", () => {
+    if (!root.isConnected) return;
+    if (index + 1 < scenes.length) { playScene(index + 1); return; }
+    if (auto && page + 1 < ctx.doc.total_pages) { loadPage(page + 1); return; }
+    pencil.keep();
+    status.textContent = t("lesson_finished");
+    updateControls();
+  });
+
+  function onKey(event) {
+    if (!root.isConnected || event.metaKey || event.ctrlKey || event.altKey) return;
+    const node = document.activeElement;
+    if (node && (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.isContentEditable)) {
+      if (node !== seek) return;
+    }
+    if (event.key === " ") { event.preventDefault(); toggle(); }
+    else if (event.key === "ArrowLeft") { event.preventDefault(); event.shiftKey ? step(-1) : nudge(-5); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); event.shiftKey ? step(1) : nudge(5); }
+  }
+  document.addEventListener("keydown", onKey);
+
+  const observer = new MutationObserver(() => {
+    if (root.isConnected) return;
+    document.removeEventListener("keydown", onKey);
+    clearWarm();
+    stopClip();
+    pencil.stop();
+    chat.reset();
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  api.lessonVoices().then(result => {
+    voiceChoices = result?.voices || {};
+    fillVoices();
+  }).catch(() => { voiceRow.hidden = true; });
+  fillVoices();
+  loadPage(page);
+}
+
+// Vragen blijven bij hun dia. Elke vraag gaat met de exacte scene mee waarop de
+// student pauzeerde, ook na terugspoelen of doorklikken.
+function lessonChat(ctx, current, pause) {
+  const turns = [];
+  let cancel = null;
+  let generation = 0;
+  const messages = el("div", { class: "lesson-messages" });
+  const input = el("input", { class: "field", placeholder: t("lesson_ask_ph"),
+    "aria-label": t("exercise_ask"), required: true, onfocus: pause });
+  const send = el("button", { class: "btn primary", type: "submit" }, t("smart_followup_send"));
+  const form = el("form", { class: "lesson-chat" }, messages, input, send);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const question = input.value.trim();
+    const { scene, page, language } = current();
+    if (!scene || cancel || !question) return;
+    pause();
+    const ticket = generation;
+    send.disabled = input.disabled = true;
+    const answer = el("div", { class: "md", role: "status" }, t("thinking"));
+    const exchange = el("div", { class: "lesson-exchange" }, el("strong", {}, question), answer);
+    messages.append(exchange);
+    const renderer = createStreamRenderer(answer);
+    const history = [...turns.slice(-8), { role: "assistant", content: scene.narration + "\n" + scene.note }];
+    const finish = () => { cancel = null; send.disabled = input.disabled = false; };
+    cancel = api.explainStream({ file_hash: ctx.hash, page_index: page, language, question, history }, {
+      onDelta(text) { if (ticket === generation) renderer.append(text); },
+      onDone() {
+        if (ticket !== generation) return;
+        renderer.finish();
+        turns.push({ role: "user", content: question }, { role: "assistant", content: renderer.text });
+        input.value = "";
+        finish();
+      },
+      onError(error) {
+        if (ticket !== generation) return;
+        answer.textContent = error.message;
+        finish();
+      },
+    });
+  });
+  return { form, reset() {
+    generation++;
+    cancel?.(); cancel = null; turns.length = 0;
+    messages.replaceChildren(); input.value = ""; send.disabled = input.disabled = false;
+  } };
+}

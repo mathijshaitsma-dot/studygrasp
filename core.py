@@ -953,7 +953,7 @@ def prune_derived_cache(*, force: bool = False, startup: bool = False) -> dict[s
 
         for paths, max_mb in (
             (IMAGE_DIR.glob("*/display/*.jpg"), DISPLAY_IMAGE_CACHE_MB),
-            (TTS_DIR.glob("*.mp3"), TTS_LOCAL_CACHE_MB),
+            ((p for p in TTS_DIR.iterdir() if p.suffix in {".mp3", ".wav"}), TTS_LOCAL_CACHE_MB),
             (PDF_DIR.glob("*/*.pdf"), CONVERTED_PDF_CACHE_MB),
         ):
             count, byte_count = _prune_lru_files(
@@ -3515,6 +3515,7 @@ class ExerciseHelpRequest(BaseModel):
     folder_id: Optional[str] = None
     widen: bool = False
     question: Optional[str] = None   # optionele eigen vraag van de student ("wat snap ik niet")
+    history: list[ChatTurn] = Field(default_factory=list)
     language: str = "auto"
     stream: bool = True
     mode: Literal["hint", "steps", "answer"] = "answer"

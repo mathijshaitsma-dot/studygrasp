@@ -236,6 +236,21 @@ function streamPost(path, body, handlers, { retryOnInitialStall = false } = {}) 
 
 // ---------- publieke API ----------
 export const api = {
+  lesson: body => post("/lesson", body),
+  lessonVoices: () => get("/lesson/voices"),
+  // De docentstem, plus de tijdmarkeringen per zin: [[ms, startteken, aantal tekens]].
+  // Daarop lopen het potlood en de meelezende transcriptie mee.
+  async lessonAudio(text, language, voice, signal) {
+    const response = await fetch(`${API_BASE}/lesson/audio`, {
+      method: "POST", signal,
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ text, language, voice: voice || null }),
+    });
+    if (!response.ok) await jsonOrThrow(response);
+    let marks = [];
+    try { marks = JSON.parse(response.headers.get("X-Speech-Marks") || "[]"); } catch { /* geen timing */ }
+    return { blob: await response.blob(), marks };
+  },
   base: API_BASE,
 
   slideImageUrl: (hash, pageIndex, resolution = "display") =>

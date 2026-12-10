@@ -20,6 +20,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY . .
+RUN python tools/install_lesson_voices.py
 
 # /data is de plek waar uploads, afbeeldingen en accounts komen te staan.
 # Railway accepteert geen Docker VOLUME-instructie: koppel daar via de service-

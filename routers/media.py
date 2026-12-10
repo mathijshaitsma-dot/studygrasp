@@ -83,23 +83,44 @@ def _tts_synth_inner(text: str, voice: str, key: str, blob_key: str):
     return audio_path, marks
 
 
+# Microsoft heeft de gratis readaloud-websocket van Edge dichtgezet: elke stem geeft
+# sinds kort 403. Voorlezen viel daardoor stil terug op de (op Windows robotachtige)
+# browserstem. Daarom draait hier nu dezelfde lokale docentstem als in de docentmodus
+# als edge-tts niet werkt — zelfde cache, zelfde tijdmarkeringen, geen netwerk nodig.
+MAX_LOCAL_TTS_CHARS = 6000
+
+
+def _local_tts(text: str, language: str):
+    """(pad, markeringen) via de lokale neurale stem van de docentmodus."""
+    from routers import lesson_speech
+    path, marks = lesson_speech.ensure(text[:MAX_LOCAL_TTS_CHARS], language)
+    # Dezelfde vorm als edge-tts: starttijd plus de zin zelf, aangevuld met het
+    # startteken ("c") zodat de meeleesindicator exact kan uitlijnen.
+    return path, [{"t": start_ms, "c": start, "w": text[start:start + length]}
+                  for start_ms, start, length in marks]
+
+
+def _speech(text: str, language: str):
+    try:
+        import edge_tts  # noqa: F401
+        return _tts_synth(text, _tts_voice(language)), "audio/mpeg"
+    except Exception as e:
+        logger.info("edge-tts niet beschikbaar (%s); lokale stem gebruiken", type(e).__name__)
+        return _local_tts(text, language), "audio/wav"
+
+
 @router.post("/tts")
 def tts_speak(req: TTSRequest, request: Request = None):
     auth.require_account(request)
-    try:
-        import edge_tts  # noqa: F401
-    except ImportError:
-        raise_api_error(501, "TTS_UNAVAILABLE",
-                        "edge-tts is niet geïnstalleerd (pip install edge-tts).")
     text = req.text.strip()
     if not text:
         raise_api_error(400, "TTS_EMPTY", "Geen tekst om voor te lezen.")
     try:
-        audio_path, _ = _tts_synth(text, _tts_voice(req.language))
+        (audio_path, _), media_type = _speech(text, req.language)
     except Exception as e:
         logger.warning("TTS mislukt: %s", str(e)[:200])
         raise_api_error(502, "TTS_FAILED", "Voorlezen is momenteel niet beschikbaar.", debug_reason(e))
-    return FileResponse(audio_path, media_type="audio/mpeg",
+    return FileResponse(audio_path, media_type=media_type,
                         headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
@@ -113,8 +134,7 @@ def tts_marks(req: TTSRequest, request: Request = None):
     if not text:
         return {"ok": True, "marks": []}
     try:
-        import edge_tts  # noqa: F401
-        _, marks = _tts_synth(text, _tts_voice(req.language))
+        (_, marks), _ = _speech(text, req.language)
         return {"ok": True, "marks": marks}
     except Exception as e:
         logger.warning("TTS-marks mislukt: %s", str(e)[:200])
