@@ -2,10 +2,13 @@
 
 Per dia maakt de AI een lesplan: een paar scenes die elkaar opvolgen. Elke scene
 bestaat uit wat de docent zégt (narration), wat hij op het bord zet (note) en wat hij
-aanwijst (marks). Een aanwijzing is óf een genummerde tekstregel van de dia — die
-komen uit de PDF, dus het potlood staat exact op de goede plek, ook bij een gedraaide
-pagina — óf een eigen kader voor een figuur. `at` zegt bij welke zin van de uitleg het
-potlood begint te tekenen, zodat het aanwijzen samenvalt met het woord.
+aanwijst (marks). Aanwijzen gaat op twee manieren: met een nummer uit de lijst met
+onderdelen van de dia — tekstregels én figuren, rechtstreeks uit de PDF, dus het
+potlood staat exact op de goede plek, ook bij een gedraaide pagina — of met een eigen
+kader (box_2d) om één detail ín een figuur. Een aanwijzing zonder geldig kader gooien
+we weg: liever niets aanwijzen dan de verkeerde regel onderstrepen. `at` zegt bij welke
+zin van de uitleg het potlood begint te tekenen, zodat het aanwijzen samenvalt met het
+woord.
 
 De uitleg van de vorige dia gaat mee als context: zo begint een dia niet elke keer bij
 nul, maar bouwt het college verder, precies zoals een docent dat doet.
@@ -25,10 +28,11 @@ from routers import lesson_speech
 
 router = APIRouter()
 
-PLAN_VERSION = "lesson-v11"
+PLAN_VERSION = "lesson-v15"
 LANGUAGE_NAMES = {"nl": "Dutch (Nederlands)", "en": "English", "fr": "French (français)",
                   "de": "German (Deutsch)", "es": "Spanish (español)"}
 MAX_PREVIOUS_CHARS = 1200
+MAX_TARGETS = 80
 PAGE_NUMBER = re.compile(r"[0-9ivxIVX]+[.)]?")
 
 
@@ -93,6 +97,7 @@ def text_targets(page):
         area = rect.get_area() / max(1.0, bounds.get_area())
         if 0.02 < area < 0.8 and not any(overlap(rect, other) > 0.6 for other in figures):
             figures.append(rect)
+    figure_targets = []
     lines = [fitz.Rect(t["box"][0] * bounds.width, t["box"][1] * bounds.height,
                        t["box"][2] * bounds.width, t["box"][3] * bounds.height) for t in targets]
     for rect in sorted(figures, key=lambda r: -r.get_area()):
@@ -104,12 +109,21 @@ def text_targets(page):
             continue
         # Dia's stapelen vaak meerdere afbeeldingen op dezelfde plek. Twee nummers voor
         # hetzelfde plaatje leveren twee cirkels over elkaar op; houd de grootste.
-        if any(overlap(rect, kept) > 0.6 for kept in (t["rect"] for t in targets if t["figure"])):
+        if any(overlap(rect, kept["rect"]) > 0.6 for kept in figure_targets):
             continue
-        targets.append({"text": "[FIGURE]", "rect": rect, "figure": True, "box": [
-            rect.x0 / bounds.width, rect.y0 / bounds.height,
-            rect.x1 / bounds.width, rect.y1 / bounds.height]})
-    return targets[:80]
+        box = [rect.x0 / bounds.width, rect.y0 / bounds.height,
+               rect.x1 / bounds.width, rect.y1 / bounds.height]
+        figure_targets.append({"text": _figure_label(box), "rect": rect, "figure": True, "box": box})
+    # Figuren staan achteraan, maar zijn juist het belangrijkst om te kunnen
+    # aanwijzen: bij een dia vol tekstregels mogen zij er niet af vallen.
+    return targets[:max(8, MAX_TARGETS - len(figure_targets))] + figure_targets[:MAX_TARGETS // 2]
+
+
+def _figure_label(box) -> str:
+    """"[FIGURE 3-97% across, 37-93% down]" — met plek erbij, want twee figuren op
+    dezelfde dia zijn anders niet uit elkaar te houden in een lijst met labels."""
+    left, top, right, bottom = (int(round(v * 100)) for v in box)
+    return f"[FIGURE {left}-{right}% across, {top}-{bottom}% down]"
 
 
 def _page_number(text: str, rect, bounds) -> bool:
@@ -193,7 +207,8 @@ def _mark_boxes(mark: Mark, targets: list[dict]) -> list[list[float]]:
 
 
 def build_plan_prompt(*, language: str, file_name: str, page_label: str, page_index: int,
-                      total_pages: int, previous_summary: str, incremental: bool) -> str:
+                      total_pages: int, previous_summary: str, incremental: bool,
+                      has_targets: bool = True) -> str:
     name = LANGUAGE_NAMES[lesson_voice.language_key(language)]
     position = ("This is the opening slide of the lecture; welcome the student in one short clause "
                 "and start teaching immediately." if page_index == 0 else
@@ -201,10 +216,34 @@ def build_plan_prompt(*, language: str, file_name: str, page_label: str, page_in
     if page_index + 1 >= total_pages:
         position += (" This is the last slide: close with one or two sentences that tie the lecture "
                      "together, without listing everything again.")
+    else:
+        position += (f" {total_pages - page_index - 1} more slides follow, so never round the lecture "
+                     "off here; end the last scene looking ahead, not looking back.")
     build_up = ("\nThis slide repeats almost all of the previous slide and only reveals a little more. "
                 "Give one bridging sentence and then teach only what is new.\n" if incremental else "")
     previous = (f"\nWhat you already taught on the previous slide (build on it, never repeat it):\n"
                 f"{previous_summary}\n" if previous_summary else "")
+    # Een gescande of gefotografeerde dia heeft geen tekstlaag: dan is er niets te
+    # nummeren en moet het model elk kader zelf aanwijzen.
+    box_rule = ("""  A box_2d is [ymin, xmin, ymax, xmax] on a 0 to 1000 scale over the whole image, with y
+  measured downward from the top. Look carefully and keep the box tight around what you name.
+""")
+    targets_help = ("""  The numbered list below holds every part of the slide you can point at: each text line, and
+  each figure as "[FIGURE 3-97% across, 37-93% down]", which also says where on the slide that
+  picture sits, so two pictures are never mixed up.
+  Set anchor to the number of the part you mean (anchor_end as well when a sentence runs over
+  several lines). Only numbers that are really in that list exist; when what you want to point
+  at is not in it, leave anchor at -1 and give a box_2d instead — a mark with neither is thrown
+  away, and then you point at nothing. Use kind "underline" for a text line, kind "circle" for a figure or a region,
+  and kind "arrow" for a small detail inside a figure. A "[FIGURE ...]" number covers that whole
+  picture: ring it at most once in this whole slide, in the scene where you introduce it.
+  Everywhere else — one part of a figure, one curve, one axis, one label, one cell of a table —
+  give your own box_2d around just that part.
+""" + box_rule) if has_targets else ("""  This slide has no selectable parts (it is a picture of a page), so the numbered list is empty:
+  leave anchor at -1 and give your own box_2d for everything you point at, including a line of
+  text you want to underline. Use kind "underline" for a line of text, kind "circle" for a figure
+  or a region, and kind "arrow" for a small detail.
+""" + box_rule)
     return f"""You are the lecturer for "{file_name}", talking a single student through {page_label} {page_index + 1} of {total_pages}.
 Speak {name} the way a good teacher speaks out loud, not the way a textbook is written.
 {position}{build_up}{previous}
@@ -220,29 +259,28 @@ For every scene write:
   connection ("that is exactly why...", "so if you halve this..."). Address the student directly.
   Write what should be heard: no markdown, no bullet points, no headings, no stage directions,
   no "on this slide you see", no repeated welcomes, no reading the slide out loud word for word.
+  Never announce the slide's title or say where a line is printed ("the title at the top
+  says..."): begin with the idea itself, the way a teacher does who knows the slide.
   Write numbers, symbols, formulas, units and abbreviations as a speaker says them
   ("the fourth power of the radius", "one hundred and twenty millimetres of mercury").
   Spell {name} with its own letters and accents (ä ö ü ß, é è ê ç, ñ, ï): never write
   them as ae, oe, ue, ss or a bare vowel, because the voice reads exactly what is there.
 - note: 2 to 6 words, like what a teacher writes on the blackboard while saying this. No sentence.
 - marks: 1 to 3 things you point at with your pencil while you talk, in the order you point at them.
-  Pointing is half of teaching, so nearly every scene marks something. The numbered list below holds
-  every part of the slide you can point at: each text line, and each figure as "[FIGURE]".
-  Set anchor to the number of the part you mean (anchor_end as well when a sentence runs over
-  several lines). Use kind "underline" for a text line, kind "circle" for a figure or a region, and
-  kind "arrow" for a small detail inside a figure. A "[FIGURE]" number covers that whole picture:
-  ring it at most once in this whole slide, in the scene where you introduce it. Everywhere else —
-  one part of a figure, one curve, one axis, one label, one cell of a table — give your own
-  box_2d around just that part, as [ymin, xmin, ymax, xmax] on a 0 to 1000 scale over the whole
-  image, with y measured downward from the top. Look carefully and keep the box tight around what
-  you name. Never point twice at the same thing.
+  Pointing is half of teaching, so nearly every scene marks something.
+{targets_help}  Never point twice at the same thing.
   `at` is the zero-based number of the sentence in your narration during which the pencil draws:
   point at something only while you are actually talking about it, so name it in that sentence.
-  Only on a bare title slide, or when you genuinely mean the whole slide, use a single mark with
-  kind "none".
+  kind "none" means "I point at nothing here". It is only allowed when the slide holds nothing
+  but a title or a section name. On every other slide each scene points at something real —
+  a line, a figure, or your own box around the part you are talking about.
 
 Never invent something that is not visible, never refer to an annotation the student cannot see, and
 if part of the slide is genuinely unreadable, say so plainly in the narration instead of guessing.
+
+Every narration and every note is written in {name}, whatever language the slide itself is in: the
+student chose to be taught in {name} and hears this out loud. Keep the slide's own terms where a
+teacher would ("Poiseuille", "flow"), but the sentences around them are {name}.
 Return only the JSON described by the schema."""
 
 
@@ -306,6 +344,7 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
         total_pages=total_pages,
         previous_summary=_previous_summary(req, texts),
         incremental=bool(previous_text) and core._looks_like_incremental_slide(previous_text, slide_text),
+        has_targets=bool(targets),
     )
     labels = json.dumps([t["text"] for t in targets], ensure_ascii=False)
     result = core.generate_structured([core.Message(role="user", parts=[
@@ -314,20 +353,24 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
         prompt, Lesson, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
 
     scenes = []
-    dropped = 0
+    invalid = repeated = refused = 0
     drawn: list[list[float]] = []
     for scene in result.scenes:
         spoken = lesson_voice.sentences(scene.narration)
         marks = []
         for mark in scene.marks:
-            boxes = _mark_boxes(mark, targets) if mark.kind != "none" else []
+            if mark.kind == "none":
+                refused += 1
+                continue
+            boxes = _mark_boxes(mark, targets)
             if not boxes:
-                dropped += mark.kind != "none"
+                invalid += 1
                 continue
             # Hetzelfde kader nog een keer omcirkelen voegt niets toe: het staat al op
             # het bord (lichter) van de vorige scene. Dit gebeurt vooral bij één grote
             # figuur waar het model elke scene opnieuw naar wijst.
             if any(_box_same(boxes[0], earlier) > 0.7 for earlier in drawn):
+                repeated += 1
                 continue
             drawn.append(boxes[0])
             kind = mark.kind
@@ -337,8 +380,13 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
             marks.append({"kind": kind, "boxes": boxes,
                           "at": max(0, min(mark.at, len(spoken) - 1))})
         scenes.append({"narration": scene.narration.strip(), "note": scene.note.strip(), "marks": marks})
-    if dropped:
-        core.logger.info("Lesplan dia %s: %s aanwijzing(en) zonder geldig kader genegeerd",
-                         req.page_index + 1, dropped)
+    blind = sum(1 for scene in scenes if not scene["marks"])
+    if blind or invalid or repeated or refused:
+        # Zichtbaar in het log, want dit is precies wat een college saai maakt: de
+        # docent praat wel, maar wijst niets aan. De reden erbij, zodat duidelijk is
+        # of het model geen kader gaf, een ongeldig kader, of hetzelfde kader opnieuw.
+        core.logger.info("Lesplan dia %s: %s van %s scenes zonder aanwijzing "
+                         "(ongeldig %s, herhaald %s, geweigerd %s)",
+                         req.page_index + 1, blind, len(scenes), invalid, repeated, refused)
     return {"scenes": scenes, "page_index": req.page_index,
             "language": lesson_voice.language_key(req.language)}

@@ -1,5 +1,6 @@
 """Router: media. Endpoints; gedeelde logica komt uit core."""
 import secrets
+import time
 
 from fastapi import APIRouter, File, Form, UploadFile, Query, Request, BackgroundTasks
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
@@ -100,12 +101,26 @@ def _local_tts(text: str, language: str):
                   for start_ms, start, length in marks]
 
 
+# Zodra edge-tts faalt, blijft hij meestal falen. Elke poging kost een websocket-
+# handshake die pas na seconden stukloopt, en dat zou élke keer voorlezen vertragen —
+# ook als de lokale opname allang klaarstaat. Na een misser stappen we daarom een
+# kwartier lang meteen over op de lokale stem, en proberen het daarna nog eens.
+_EDGE_COOLDOWN_S = 900
+_edge_blocked_until = 0.0
+
+
 def _speech(text: str, language: str):
+    global _edge_blocked_until
+    now = time.monotonic()
+    if now < _edge_blocked_until:
+        return _local_tts(text, language), "audio/wav"
     try:
         import edge_tts  # noqa: F401
         return _tts_synth(text, _tts_voice(language)), "audio/mpeg"
     except Exception as e:
-        logger.info("edge-tts niet beschikbaar (%s); lokale stem gebruiken", type(e).__name__)
+        _edge_blocked_until = time.monotonic() + _EDGE_COOLDOWN_S
+        logger.info("edge-tts niet beschikbaar (%s); %s minuten de lokale stem gebruiken",
+                    type(e).__name__, _EDGE_COOLDOWN_S // 60)
         return _local_tts(text, language), "audio/wav"
 
 

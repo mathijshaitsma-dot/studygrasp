@@ -341,7 +341,13 @@ def speech_text(text: str, language: str | None = "nl") -> str:
     for sign, spoken in {**GREEK, **SYMBOLS}.items():
         out = out.replace(sign, f" {spoken[lang]} ")
     # Duizendscheiding weg (anders "1 punt 000"), en een bereik als bereik voorlezen.
-    out = re.sub(r"(?<=\d)[.\u202f](?=\d{3}\b)", "", out)
+    # Welk teken dat is, hangt van de taal af: in het Nederlands is "3.141" drieduizend
+    # honderdeenenveertig, in het Engels is "3.141" pi. Alleen het scheidingsteken van
+    # de taal zelf wordt weggehaald, zodat een kommagetal heel blijft.
+    if lang in ("nl", "de", "es"):
+        out = re.sub(r"(?<=\d)[.\u202f](?=\d{3}(?![\d]))", "", out)
+    else:
+        out = re.sub(r"(?<=\d)[,\u202f](?=\d{3}(?![\d]))", "", out)
     out = re.sub(r"(?<=\d)\s*[-–]\s*(?=\d)",
                  {"nl": " tot ", "en": " to ", "de": " bis ", "fr": " à ", "es": " a "}[lang], out)
     out = re.sub(r"\s*\|\s*", ", ", out)
@@ -490,35 +496,40 @@ def synthesize(text: str, language: str | None = "nl", voice: str | None = None
     if not spans:
         raise ValueError("geen tekst om voor te dragen")
 
+    # Het slot zit om één zin, niet om de hele opname. Een lange voorleesbeurt in de
+    # studeermodus (duizenden tekens) zou anders minutenlang de docentstem blokkeren,
+    # waardoor het college midden in een dia stil zou vallen. Nu schuiven korte
+    # aanvragen ertussen; de CPU blijft net zo goed bij één zin tegelijk.
     with _inference_lock:
         model = _load_voice(name)
-        rate = model.config.sample_rate
-        base = float(getattr(model.config, "length_scale", 1.0) or 1.0)
-        blocks = [_silence(LEAD_IN_MS, rate)]
-        marks: list[list[int]] = []
-        samples = int(rate * LEAD_IN_MS / 1000)
-        for index, (start, length) in enumerate(spans):
-            raw = source[start:start + length]
-            spoken = speech_text(raw, lang)
-            if not spoken:
-                continue
-            pace = base * _sentence_pace(raw, name, index == 0)
+    rate = model.config.sample_rate
+    base = float(getattr(model.config, "length_scale", 1.0) or 1.0)
+    blocks = [_silence(LEAD_IN_MS, rate)]
+    marks: list[list[int]] = []
+    samples = int(rate * LEAD_IN_MS / 1000)
+    for index, (start, length) in enumerate(spans):
+        raw = source[start:start + length]
+        spoken = speech_text(raw, lang)
+        if not spoken:
+            continue
+        pace = base * _sentence_pace(raw, name, index == 0)
+        with _inference_lock:
             audio = [chunk.audio_int16_array for chunk in model.synthesize(
                 spoken, SynthesisConfig(length_scale=pace, normalize_audio=False, sentence_silence=0.12))]
-            if not audio:
-                continue
-            block = _fade_edges(np.concatenate(audio), rate)
-            marks.append([int(samples * 1000 / rate), start, length])
-            blocks.append(block)
-            samples += len(block)
-            following = spans[index + 1] if index + 1 < len(spans) else None
-            if following:
-                gap = source[start + length:following[0]]
-                pause = _silence(_pause_after(raw, source[following[0]:following[0] + 12], gap), rate)
-                blocks.append(pause)
-                samples += len(pause)
-        blocks.append(_silence(TAIL_MS, rate))
-        track = np.concatenate(blocks)
+        if not audio:
+            continue
+        block = _fade_edges(np.concatenate(audio), rate)
+        marks.append([int(samples * 1000 / rate), start, length])
+        blocks.append(block)
+        samples += len(block)
+        following = spans[index + 1] if index + 1 < len(spans) else None
+        if following:
+            gap = source[start + length:following[0]]
+            pause = _silence(_pause_after(raw, source[following[0]:following[0] + 12], gap), rate)
+            blocks.append(pause)
+            samples += len(pause)
+    blocks.append(_silence(TAIL_MS, rate))
+    track = np.concatenate(blocks)
 
     # Eén keer over het geheel normaliseren (niet per zin: dan zou het volume per zin
     # verspringen). De begrenzing voorkomt dat een fluisterzin wordt opgeblazen.

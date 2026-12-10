@@ -103,6 +103,32 @@ def test_lesson_prompt_mentions_language_and_continuity():
     last = lesson.build_plan_prompt(language="en-GB", file_name="X", page_label="dia", page_index=30,
                                     total_pages=31, previous_summary="", incremental=False)
     assert "last slide" in last
+    # De taal moet ook achteraan staan: een dia vol Engelse tekst sleepte het model
+    # anders mee, en dan kreeg een Nederlandse student ineens een Engels college.
+    assert middle.rindex("German") > middle.rindex("Return only the JSON") - 400
+    # Halverwege juist niet afsluiten; dat deed het model uit zichzelf.
+    assert "more slides follow" in middle
+
+
+def test_prompt_explains_pointing_on_a_scanned_slide():
+    """Een gefotografeerde dia heeft geen tekstlaag, dus geen genummerde onderdelen."""
+    scanned = lesson.build_plan_prompt(language="nl-NL", file_name="X", page_label="dia", page_index=1,
+                                       total_pages=9, previous_summary="", incremental=False,
+                                       has_targets=False)
+    assert "no selectable parts" in scanned and "leave anchor at -1" in scanned
+    assert "The numbered list below holds" not in scanned
+    normal = lesson.build_plan_prompt(language="nl-NL", file_name="X", page_label="dia", page_index=1,
+                                      total_pages=9, previous_summary="", incremental=False)
+    assert "The numbered list below holds" in normal and "no selectable parts" not in normal
+
+
+def test_a_mark_without_anchor_or_box_is_thrown_away():
+    """Liever niets aanwijzen dan de verkeerde regel onderstrepen."""
+    targets = [{"box": [0.1, 0.1, 0.9, 0.2], "text": "titel"}]
+    verzonnen = lesson.Mark(anchor=7, kind="underline")
+    assert lesson._mark_boxes(verzonnen, targets) == []
+    eigen = lesson.Mark(anchor=7, box_2d=[100, 100, 200, 900], kind="circle")
+    assert len(lesson._mark_boxes(eigen, targets)) == 1
 
 
 def test_speech_text_speaks_symbols_units_and_abbreviations():
@@ -171,3 +197,41 @@ def test_read_aloud_falls_back_to_local_voice(client, auth_headers, fake_voice, 
     audio = client.post("/tts", json=body, headers=auth_headers)
     assert audio.status_code == 200 and audio.headers["content-type"] == "audio/wav"
     assert len(fake_voice) == 1                                 # audio en timing uit één synthese
+
+
+def test_figures_survive_a_crowded_slide_and_say_where_they_are():
+    with fitz.open() as doc:
+        page = doc.new_page(width=400, height=1200)
+        for i in range(120):                       # meer tekstregels dan de lijst aankan
+            page.insert_text((20, 12 + i * 9), f"regel {i}")
+        page.draw_rect(fitz.Rect(250, 500, 380, 700), color=(0, 0, 0), fill=(0.6, 0.6, 0.9))
+        targets = lesson.text_targets(page)
+        figures = [t for t in targets if t["figure"]]
+        assert len(targets) <= lesson.MAX_TARGETS
+        assert figures, "een figuur mag nooit wegvallen omdat de dia veel tekst heeft"
+        # Het label zegt waar de figuur staat, zodat twee figuren uit elkaar te houden zijn.
+        assert figures[0]["text"].startswith("[FIGURE 6") and "down]" in figures[0]["text"]
+
+
+def test_thousands_separator_follows_the_language():
+    assert lesson_voice.speech_text("Er zijn 1.200 vaten.", "nl").startswith("Er zijn 1200")
+    # In het Engels is de punt een decimaalteken: 3.141 blijft 3.141.
+    assert "3.141" in lesson_voice.speech_text("Pi is 3.141 here.", "en")
+    assert "1200" in lesson_voice.speech_text("There are 1,200 cells.", "en")
+
+
+def test_read_aloud_skips_the_dead_cloud_voice_after_one_failure(monkeypatch):
+    from routers import media
+    tried = []
+
+    def failing(text, voice):
+        tried.append(text)
+        raise RuntimeError("403")
+
+    monkeypatch.setattr(media, "_tts_synth", failing)
+    monkeypatch.setattr(media, "_local_tts", lambda text, language: ("pad.wav", []))
+    monkeypatch.setattr(media, "_edge_blocked_until", 0.0)
+    assert media._speech("Hallo", "nl-NL")[1] == "audio/wav"
+    assert media._speech("Hallo", "nl-NL")[1] == "audio/wav"
+    # De tweede keer wacht niemand meer op de handshake die toch mislukt.
+    assert len(tried) == 1

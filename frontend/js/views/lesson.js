@@ -8,7 +8,7 @@
 import { pencilBoard } from "../lesson-pencil.js";
 import { api } from "../api.js";
 import { createStreamRenderer } from "../markdown.js";
-import { el, icon } from "../util.js";
+import { el, icon, debounce } from "../util.js";
 import { t, uiLocale } from "../i18n.js";
 
 const LANGUAGES = { "nl-NL": "Nederlands", "en-GB": "English", "fr-FR": "Français",
@@ -127,6 +127,8 @@ export function mountLesson(main, ctx) {
   // =========================================================
   // audio en scenes
   // =========================================================
+  const rememberPage = debounce(p => api.saveProgress(ctx.hash, p).catch(() => {}), 800);
+
   function active(ticket) { return root.isConnected && revision === ticket; }
 
   function stopClip() {
@@ -317,6 +319,9 @@ export function mountLesson(main, ctx) {
     chat.reset();
     chat.form.hidden = true;
     page = ctx.page = p;
+    // Waar het college gebleven is, telt net zo goed als waar je zelf las: anders
+    // begint de volgende sessie weer bij de dia waar de studeermodus stopte.
+    rememberPage(p);
     scenes = [];
     index = 0;
     sentences = [];
@@ -356,6 +361,12 @@ export function mountLesson(main, ctx) {
     }
     highlightSentence();
   });
+  audio.addEventListener("error", () => {
+    // De opname zelf is stuk (afgebroken download, niet te decoderen). Zonder dit
+    // blijft de speler stil op "stem laden" staan en lijkt de les vast te lopen.
+    if (!root.isConnected || !audio.getAttribute("src")) return;
+    report(new Error(t("lesson_audio_failed")), () => playScene(index));
+  });
   audio.addEventListener("ended", () => {
     if (!root.isConnected) return;
     if (index + 1 < scenes.length) { playScene(index + 1); return; }
@@ -371,6 +382,11 @@ export function mountLesson(main, ctx) {
     if (node && (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.isContentEditable)) {
       if (node !== seek) return;
     }
+    // Wie met het toetsenbord op een knop staat, bedient die knop: spatie hoort daar
+    // bij de knop en niet bij de speler, anders kan een toetsenbordgebruiker geen
+    // enkele knop in de balk meer indrukken.
+    if (node && node !== seek && node !== document.body
+        && ["BUTTON", "SELECT", "A", "SUMMARY"].includes(node.tagName)) return;
     if (event.key === " ") { event.preventDefault(); toggle(); }
     else if (event.key === "ArrowLeft") { event.preventDefault(); event.shiftKey ? step(-1) : nudge(-5); }
     else if (event.key === "ArrowRight") { event.preventDefault(); event.shiftKey ? step(1) : nudge(5); }
