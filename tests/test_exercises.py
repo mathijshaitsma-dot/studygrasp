@@ -206,3 +206,26 @@ def test_validate_image_only_source_requires_attached_candidate(monkeypatch):
     ])
     assert core.validate_located_slides("u", ["h"], result) == []
     assert len(core.validate_located_slides("u", ["h"], result, {(1, 0)})) == 1
+
+def test_exercise_followup_preserves_context_and_latest_question(monkeypatch):
+    from routers import exercise
+    monkeypatch.setattr(exercise.auth, "require_user_id", lambda _: "u")
+    monkeypatch.setattr(exercise, "ensure_document_exists", lambda *args: {})
+    monkeypatch.setattr(exercise, "quota_gate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(exercise, "_exercise_page_context", lambda *args: ("exercise", [core.text_part("Original exercise")]))
+    monkeypatch.setattr(exercise, "exercise_material_hashes", lambda *args: [])
+    captured = {}
+    def generate(contents, system):
+        captured.update(contents=contents, system=system)
+        return "Simpler explanation", "test"
+    monkeypatch.setattr(exercise, "generate_markdown", generate)
+    req = core.ExerciseHelpRequest(exercise_hash="h", stream=False,
+        question="Why does step 2 work?", history=[
+            core.ChatTurn(role="user", content="Explain this part"),
+            core.ChatTurn(role="assistant", content="Previous explanation")])
+    result = exercise.exercise_help(req, None)
+    assert result["markdown"] == "Simpler explanation"
+    assert [message.role for message in captured["contents"]] == ["user", "user", "model", "user"]
+    assert "Why does step 2 work?" in str(captured["contents"][-1])
+    assert "Previous explanation" in str(captured["contents"][-2])
+    assert "latest question takes priority" in captured["system"]

@@ -272,6 +272,8 @@ function questionCard(scope, ex, getPage, widenState, questionText, displayText,
   helpBtn.textContent = t("exercise_show_answer");
   const hintBtn = el("button", { class: "btn", style: "font-size:12.5px" }, icon("sparkle", "sm"), t("exercise_hint"));
   const stepsBtn = el("button", { class: "btn", style: "font-size:12.5px" }, t("exercise_steps"));
+  const customArea = el("div", {});
+  runHelp(customArea, scope, ex, getPage, () => widenState.on, null, questionText);
   const resultArea = el("div", { style: "margin-top:12px" });
   const hintArea = el("div", {});
   const stepsArea = el("div", {});
@@ -316,7 +318,7 @@ function questionCard(scope, ex, getPage, widenState, questionText, displayText,
     fixedPage !== null ? el("div", { class: "exercise-page-chip" }, icon("doc", "sm"), t("exercise_page", { n: fixedPage + 1 })) : null,
     el("div", { class: "question-text md", html: renderMarkdown(displayText).replace(/^<p>|<\/p>\s*$/g, "") }),
     el("div", { class: "exercise-question-actions" }, hintBtn, stepsBtn, helpBtn, locateBtn),
-    hintArea, stepsArea, answerArea, resultArea,
+    customArea, hintArea, stepsArea, answerArea, resultArea,
   );
 }
 
@@ -328,6 +330,7 @@ function runSolution(area, scope, ex, pageIndex, widen, btn, questionText, mode)
   area.replaceChildren(box);
   btn.disabled = true;
   btn.replaceChildren(el("span", { class: "spinner", style: "width:13px;height:13px;border-width:2px" }), t("thinking"));
+  let markdown = "";
   const renderer = createStreamRenderer(answer);
   const stop = () => { btn.disabled = false; btn.textContent = label; };
   api.exerciseHelpStream({
@@ -335,8 +338,14 @@ function runSolution(area, scope, ex, pageIndex, widen, btn, questionText, mode)
     source_file_hash: scope.sourceHash, folder_id: scope.folderId,
     widen, language: prefs.language, mode,
   }, {
-    onDelta(text) { renderer.append(text); },
-    onDone() { renderer.finish(); stop(); },
+    onDelta(text) { markdown += text; renderer.append(text); },
+    onDone() {
+      renderer.finish(); stop();
+      const followUp = el("div", {});
+      box.append(followUp);
+      runHelp(followUp, scope, ex, pageIndex, widen, null, questionText,
+        [{ role: "assistant", content: markdown }], mode);
+    },
     onError(err) { answer.textContent = err.message; box.dispatchEvent(new Event("exercise:failed")); stop(); },
   });
   return box;
@@ -406,36 +415,50 @@ async function previewSource(slide) {
   } catch (err) { content.textContent = err.message; }
 }
 
-// Volledige hulp: optionele eigen vraag + streamende stap-voor-stapuitwerking.
-function runHelp(area, scope, ex, pageIndex, widen, btn, questionText = null) {
-  const input = el("textarea", { class: "field", rows: "2", placeholder: t("exercise_help_ph") });
-  const askBtn = el("button", { class: "btn primary", style: "font-size:12.5px" }, icon("sparkle", "sm"), t("exercise_help_go"));
-  const answer = el("div", { class: "md" });
-  const box = el("div", { class: "help-box" },
-    el("div", { class: "grade-head" }, icon("sparkle"), t("exercise_help")),
-    input,
-    el("div", { style: "margin-top:8px" }, askBtn),
-    answer,
-  );
+// Eigen vragen en vervolgvragen blijven samen in één gesprek.
+function runHelp(area, scope, ex, pageIndex, widen, btn, questionText = null, initialHistory = [], mode = "answer") {
+  const history = [...initialHistory];
+  const input = el("textarea", { class: "field", rows: "2", placeholder: t(history.length ? "exercise_followup_ph" : "exercise_ask_ph"), "aria-label": t("exercise_ask") });
+  const askBtn = el("button", { class: "btn primary", style: "font-size:12.5px" }, t("exercise_ask"));
+  const messages = el("div", {});
+  const box = el("div", { class: "help-box" }, messages, input,
+    el("div", { style: "margin-top:8px" }, askBtn));
   area.replaceChildren(box);
-
   let streaming = false;
   const go = () => {
-    if (streaming) return;
+    const question = input.value.trim();
+    if (streaming || !question) return;
     streaming = true;
+    input.disabled = true;
     askBtn.disabled = true;
-    askBtn.replaceChildren(el("span", { class: "spinner", style: "width:13px;height:13px;border-width:2px" }), t("thinking"));
-    answer.replaceChildren();
+    askBtn.textContent = t("thinking");
+    const turn = el("div", {}, el("p", { style: "font-weight:600;white-space:pre-wrap" }, question));
+    const answer = el("div", { class: "md", "aria-live": "polite" });
+    turn.append(answer);
+    messages.append(turn);
     const renderer = createStreamRenderer(answer);
-    const stop = () => { streaming = false; askBtn.disabled = false; askBtn.replaceChildren(icon("sparkle", "sm"), t("exercise_help_go")); };
+    let markdown = "";
+    const stop = () => {
+      streaming = false; input.disabled = false; askBtn.disabled = false;
+      askBtn.textContent = t("exercise_ask");
+    };
     api.exerciseHelpStream({
-      exercise_hash: ex.file_hash, page_index: pageIndex, question_text: questionText,
+      exercise_hash: ex.file_hash,
+      page_index: typeof pageIndex === "function" ? pageIndex() : pageIndex,
+      question_text: questionText,
       source_file_hash: scope.sourceHash, folder_id: scope.folderId,
-      widen, question: input.value.trim() || null, language: prefs.language,
+      widen: typeof widen === "function" ? widen() : widen,
+      question, history: [...history], language: prefs.language, mode,
     }, {
-      onDelta(text) { renderer.append(text); },
-      onDone() { renderer.finish(); stop(); },
-      onError(err) { toast(err.message, "err", 5000); stop(); },
+      onDelta(text) { markdown += text; renderer.append(text); },
+      onDone() {
+        renderer.finish();
+        history.push({ role: "user", content: question }, { role: "assistant", content: markdown });
+        input.value = "";
+        input.placeholder = t("exercise_followup_ph");
+        stop(); input.focus();
+      },
+      onError(err) { turn.remove(); toast(err.message, "err", 5000); stop(); },
     });
   };
   askBtn.addEventListener("click", go);

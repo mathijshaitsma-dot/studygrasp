@@ -228,14 +228,27 @@ def exercise_help(req: ExerciseHelpRequest, request: Request):
 
     hashes = exercise_material_hashes(uid, req.source_file_hash, req.folder_id, req.widen)
     context = "Use the attached, explicitly labelled exercise page as the authoritative exercise context.\n"
-    if req.question and req.question.strip():
-        context += f"\nThe student asks: {req.question.strip()}\n"
     if hashes:
         context += f"\nLECTURE MATERIAL (for reference):\n{build_material_blocks(uid, hashes, total_budget=9000, query=ex_text)}\n"
     parts.append(text_part(context + "\nHelp the student with the next step."))
 
     contents = [Message(role="user", parts=parts)]
+    for turn in req.history[-MAX_HISTORY_TURNS:]:
+        content = truncate(turn.content.strip(), MAX_HISTORY_CHARS)
+        if content:
+            contents.append(Message(role="model" if turn.role in ("assistant", "model") else "user",
+                                    parts=[text_part(content)]))
+    if req.question and req.question.strip():
+        contents.append(Message(role="user", parts=[text_part(req.question.strip())]))
     system_instruction = build_exercise_help_system(req.language, req.mode)
+    if req.question and req.question.strip():
+        system_instruction += (
+            "\nThe student's latest question takes priority over the default solution format. "
+            "Answer that specific question using the exercise and conversation as context. "
+            "When the student does not understand, explain the confusing part more simply, "
+            "with a concrete example or smaller steps rather than repeating the previous answer. "
+            "Do not solve the whole exercise unless asked. Preserve hint-only guidance in hint mode."
+        )
 
     if req.stream:
         return StreamingResponse(
