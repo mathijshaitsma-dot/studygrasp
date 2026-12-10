@@ -90,7 +90,7 @@ def ensure(text: str, language: str, voice: str | None = None, style: str = "",
     Ook het gewone voorlezen in de studeermodus loopt hierlangs, want de neurale
     cloudstem van Microsoft is dichtgezet; zie routers/media.py.
     """
-    name = lesson_voice.resolve_voice(language, voice)
+    name = lesson_voice.resolve_voice(language, voice, style)
     if not name:
         raise FileNotFoundError(f"geen lesstem geïnstalleerd voor {language}")
     hit = cached(text, name, style, display)
@@ -112,7 +112,7 @@ def prewarm(texts, language: str, voice: str | None = None, limit: int = 3,
     synthesetijd. Fouten zijn hier onschuldig: de speler vraagt het anders gewoon op
     het moment zelf opnieuw aan.
     """
-    name = lesson_voice.resolve_voice(language, voice)
+    name = lesson_voice.resolve_voice(language, voice, style)
     if not name:
         return
     for item in list(texts)[:limit]:
@@ -150,7 +150,7 @@ def lesson_voices(request: Request):
 @router.post("/lesson/audio")
 def lesson_audio(req: LessonSpeech, request: Request):
     user = auth.require_account(request)
-    voice = lesson_voice.resolve_voice(req.language, req.voice)
+    voice = lesson_voice.resolve_voice(req.language, req.voice, req.style)
     if not voice:
         core.raise_api_error(422, "TTS_UNAVAILABLE",
                              "Voor deze taal staat geen docentstem op de server.")

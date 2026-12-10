@@ -247,7 +247,7 @@ export function mountLesson(main, ctx) {
     if (!auto || target >= ctx.doc.total_pages || ahead?.page === target) return;
     // Het lesplan van de volgende dia kost een AI-aanvraag; daarom alleen vooruit
     // werken als de student het college echt laat doorlopen.
-    const plan = api.lesson({ file_hash: ctx.hash, page_index: target, language })
+    const plan = api.lesson({ file_hash: ctx.hash, page_index: target, language, style })
       .then(result => {
         const first = result.scenes[0];
         if (first) speech(first).catch(() => null);
@@ -292,6 +292,9 @@ export function mountLesson(main, ctx) {
       audio.playbackRate = speed;
       status.textContent = "";
       renderTranscript(scenes[i].narration, timing);
+      // Meteen de eerste zin eronder, anders blijft de strook leeg tot de stem de
+      // tweede zin bereikt — en zonder tijdmarkeringen de hele scene.
+      subtitle.textContent = subtitles ? (sentences[0]?.node.textContent || scenes[i].narration) : "";
       pencil.show(scenes[i].marks || [], timing);
       if (i + 1 >= scenes.length) prepareNextPage();
       if (wantPlay) await audio.play();
@@ -370,7 +373,7 @@ export function mountLesson(main, ctx) {
   }
 
   function highlightSentence() {
-    if (!sentences.length) return;
+    if (!sentences.length) return;      // zonder tijdmarkeringen blijft de hele zin staan
     const ms = audio.currentTime * 1000;
     let current = 0;
     for (let i = 0; i < sentences.length; i++) {
@@ -434,8 +437,8 @@ export function mountLesson(main, ctx) {
     status.textContent = t("lesson_preparing");
     try {
       const [plan] = await Promise.all([
-        usePrepared ? usePrepared.then(result => result || api.lesson({ file_hash: ctx.hash, page_index: p, language }))
-                    : api.lesson({ file_hash: ctx.hash, page_index: p, language }),
+        usePrepared ? usePrepared.then(result => result || api.lesson({ file_hash: ctx.hash, page_index: p, language, style }))
+                    : api.lesson({ file_hash: ctx.hash, page_index: p, language, style }),
         api.setSlideImage(image, ctx.hash, p),
       ]);
       if (!active(ticket)) return;

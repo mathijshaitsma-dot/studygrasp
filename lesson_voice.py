@@ -144,11 +144,21 @@ def installed_voices(language: str | None = None) -> list[str]:
             and (VOICE_DIR / f"{name}.onnx.json").exists()]
 
 
-def resolve_voice(language: str | None, voice: str | None = None) -> str | None:
-    """De te gebruiken stem: de gevraagde als die bestaat, anders de eerste beschikbare."""
+def resolve_voice(language: str | None, voice: str | None = None,
+                  style: str | None = None) -> str | None:
+    """De te gebruiken stem: de gevraagde als die bestaat, anders de eerste beschikbare.
+
+    Koos de student zelf geen stem en luistert hij levendig, dan begint de app met de
+    stem die het meest in toonhoogte varieert — dezelfde keuze die de speler toont,
+    zodat het vooruit inspreken niet de verkeerde stem in de cache zet.
+    """
     available = installed_voices(language)
     if voice and voice in available:
         return voice
+    if not voice and style_key(style) == "lively":
+        lively = lively_voice(language)
+        if lively:
+            return lively
     return available[0] if available else None
 
 

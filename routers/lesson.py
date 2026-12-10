@@ -40,6 +40,9 @@ class LessonRequest(BaseModel):
     file_hash: str
     page_index: int = Field(ge=0)
     language: str = Field(default="nl-NL", max_length=80)
+    # Alleen om de juiste opname vast vooruit te maken; het lesplan zelf is voor elke
+    # voordracht hetzelfde en wordt dus niet per stijl apart bewaard.
+    style: str = Field(default="", max_length=16)
 
 
 class Mark(BaseModel):
@@ -369,11 +372,11 @@ def lesson(req: LessonRequest, request: Request):
     core.quota_gate(request, cost=1, unlock_key=f"lesson:{key}")
     cached = core.cache_store.get_json("ai_cache", key)
     if cached:
-        lesson_speech.prewarm(_speech_texts(cached["scenes"]), req.language)
+        lesson_speech.prewarm(_speech_texts(cached["scenes"]), req.language, style=req.style)
         return cached
     payload = build_lesson(req, meta, total_pages)
     core.cache_store.put_json("ai_cache", key, payload)
-    lesson_speech.prewarm(_speech_texts(payload["scenes"]), req.language)
+    lesson_speech.prewarm(_speech_texts(payload["scenes"]), req.language, style=req.style)
     return payload
 
 
