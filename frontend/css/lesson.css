@@ -34,6 +34,11 @@
 .lesson-ink .ink-line { stroke: #2f3642; stroke-width: 2.3px; opacity: .92; }
 .lesson-ink .ink-grain { stroke: #2f3642; stroke-width: 1.1px; opacity: .42;
   transform: translate(1.1px, 1.2px); }
+/* Op een donkere dia schrijft de docent met wit potlood; het schaduwtje eronder
+   houdt de streep leesbaar waar de dia toch licht blijkt. */
+.lesson-ink .on-dark .ink-halo { stroke: rgba(8, 11, 18, .5); }
+.lesson-ink .on-dark .ink-line { stroke: #f1f4f8; }
+.lesson-ink .on-dark .ink-grain { stroke: #f1f4f8; opacity: .34; }
 .lesson-ink .ink-past { opacity: .4; }
 .lesson-ink .ink-pencil { filter: drop-shadow(0 2px 2px rgba(10, 14, 24, .35)); }
 .lesson-ink .ink-tip { fill: #f0dcc0; }

@@ -137,6 +137,7 @@ export function pencilBoard(audio) {
   let height = VIEW_W * 0.75;
   let marks = [];
   let frame = 0;
+  let thumb = null;             // piepklein afdrukje van de dia, om de helderheid te peilen
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
   function fit(image) {
@@ -145,7 +146,46 @@ export function pencilBoard(audio) {
     const ratio = image?.naturalWidth ? image.naturalHeight / image.naturalWidth : 0.75;
     height = Math.round(VIEW_W * ratio);
     svg.setAttribute("viewBox", `0 0 ${VIEW_W} ${height}`);
+    sample(image);
     return height;
+  }
+
+  function sample(image) {
+    // Grafiet op een zwarte dia is onzichtbaar. We kijken daarom hoe donker de dia is
+    // onder elke aanwijzing, en schrijven daar met wit potlood. Eén keer per dia, op
+    // een afdrukje van 80 pixels breed: dat kost niets en is nauwkeurig genoeg.
+    thumb = null;
+    if (!image?.naturalWidth) return;
+    try {
+      const w = 80;
+      const h = Math.max(1, Math.round(w * image.naturalHeight / image.naturalWidth));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0, w, h);
+      thumb = context.getImageData(0, 0, w, h);
+    } catch { thumb = null; }   // andere herkomst: dan maar het gewone grafiet
+  }
+
+  function isDark(box) {
+    if (!thumb || !box) return false;
+    const [left, top, right, bottom] = box;
+    const x0 = clamp(Math.floor(left * thumb.width), 0, thumb.width - 1);
+    const x1 = clamp(Math.ceil(right * thumb.width), x0 + 1, thumb.width);
+    const y0 = clamp(Math.floor(top * thumb.height), 0, thumb.height - 1);
+    const y1 = clamp(Math.ceil(bottom * thumb.height), y0 + 1, thumb.height);
+    let sum = 0;
+    let count = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = (y * thumb.width + x) * 4;
+        // Gewogen grijswaarde: het oog ziet groen het sterkst.
+        sum += 0.2126 * thumb.data[i] + 0.7152 * thumb.data[i + 1] + 0.0722 * thumb.data[i + 2];
+        count++;
+      }
+    }
+    return count > 0 && sum / count < 108;
   }
 
   function strokeGroup(d) {
@@ -163,7 +203,7 @@ export function pencilBoard(audio) {
     const rand = noise((mark.boxes?.[0]?.[0] ?? 0.3) + (mark.boxes?.[0]?.[1] ?? 0.7) * 3 + (mark.at ?? 0));
     const shape = SHAPES[mark.kind] || underline;
     const node = document.createElementNS(NS, "g");
-    node.setAttribute("class", "ink-mark");
+    node.setAttribute("class", isDark(mark.boxes?.[0]) ? "ink-mark on-dark" : "ink-mark");
     const strokes = [];
     const boxes = mark.kind === "underline" ? mark.boxes : mark.boxes.slice(0, 1);
     for (const box of boxes) {
@@ -229,8 +269,10 @@ export function pencilBoard(audio) {
   return {
     layer: svg,
     fit(image) {
-      const before = height;
-      if (fit(image) !== before) this.redraw();
+      // Een nieuwe dia kan een andere verhouding hebben én lichter of donkerder zijn;
+      // allebei bepalen hoe de streep eruitziet, dus tekenen we hem opnieuw.
+      fit(image);
+      if (this.last) this.redraw();
     },
     // Aanwijzingen van één scene; `timing` zijn de zinstijden van de audio.
     show(sceneMarks, timing) {

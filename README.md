@@ -27,7 +27,9 @@ werken daarna zonder netwerkverbinding. Voor het maken van het lesplan is een
 AI-verbinding nodig. In de docentmodus kies je zelf de taal en de stem.
 
 Wil je kunnen kiezen uit meer stemmen, voer het script dan uit met `--all`: dat
-haalt ook de alternatieve stemmen per taal op. Stemmen met `-high` in de naam
+haalt ook de alternatieve stemmen per taal op. Noem je losse stemnamen achter het
+script (`install_lesson_voices.py nl_NL-ronnie-medium`), dan komen die erbij; zo
+staan er in de Docker-image drie Nederlandse stemmen klaar. Stemmen met `-high` in de naam
 klinken iets voller, maar rekenen op een gewone CPU trager dan realtime; ze staan
 daarom in de lijst gemarkeerd. Met `tools/measure_voice_pace.py` meet je het tempo
 van de geïnstalleerde stemmen op jouw machine.
