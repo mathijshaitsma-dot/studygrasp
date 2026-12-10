@@ -20,7 +20,10 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY . .
-RUN python tools/install_lesson_voices.py
+# De standaardstem per taal, plus twee extra Nederlandse stemmen: de meeste
+# studenten luisteren in het Nederlands en willen kunnen kiezen wie het college
+# geeft. Elke stem kost ~60 MB in de image.
+RUN python tools/install_lesson_voices.py nl_NL-ronnie-medium nl_BE-nathalie-medium
 
 # /data is de plek waar uploads, afbeeldingen en accounts komen te staan.
 # Railway accepteert geen Docker VOLUME-instructie: koppel daar via de service-

@@ -28,7 +28,7 @@ from routers import lesson_speech
 
 router = APIRouter()
 
-PLAN_VERSION = "lesson-v15"
+PLAN_VERSION = "lesson-v16"
 LANGUAGE_NAMES = {"nl": "Dutch (Nederlands)", "en": "English", "fr": "French (français)",
                   "de": "German (Deutsch)", "es": "Spanish (español)"}
 MAX_PREVIOUS_CHARS = 1200
@@ -275,6 +275,10 @@ For every scene write:
   but a title or a section name. On every other slide each scene points at something real —
   a line, a figure, or your own box around the part you are talking about.
 
+Vary how a scene opens. Over a whole lecture the same few openings ("Now that we know...",
+"Look at...") wear a student out: just as often, start from the idea itself, from a question you
+ask the student, from a consequence, or from the number that stands out. Your pencil already shows
+where you are pointing, so you seldom need to say where something sits on the slide.
 Never invent something that is not visible, never refer to an annotation the student cannot see, and
 if part of the slide is genuinely unreadable, say so plainly in the narration instead of guessing.
 

@@ -1,8 +1,9 @@
 """Installeer de Piper-stemmen van de docentmodus in cache/lesson-voices.
 
-Standaard alleen de standaardstem per taal (dat is wat de Docker-image nodig heeft);
-met `--all` ook de alternatieve stemmen uit `lesson_voice.CATALOG`, zodat je in de
-app kunt kiezen welke stem je het prettigst vindt. Elk bestand wordt op grootte en
+Standaard alleen de standaardstem per taal; met `--all` alle stemmen uit
+`lesson_voice.CATALOG`, en met losse namen erachter (zoals `nl_NL-ronnie-medium`)
+de standaardstemmen plus die paar extra — zo krijgt de Docker-image wél keuze in
+het Nederlands zonder alle dertien stemmen mee te slepen. Elk bestand wordt op grootte en
 md5 gecontroleerd, dus een half gelukte download wordt de volgende keer overgedaan en
 een geslaagde installatie kost niets.
 """
@@ -45,7 +46,12 @@ def install(entry):
 
 
 if __name__ == "__main__":
-    wanted = ALL_VOICES if "--all" in sys.argv else CORE_VOICES
+    extra = tuple(name for name in sys.argv[1:] if not name.startswith("-"))
+    unknown = [name for name in extra if name not in ALL_VOICES]
+    if unknown:
+        sys.exit(f"Onbekende stem(men): {', '.join(unknown)}\nKies uit: {', '.join(ALL_VOICES)}")
+    wanted = ALL_VOICES if "--all" in sys.argv else CORE_VOICES + tuple(
+        name for name in extra if name not in CORE_VOICES)
     VOICE_DIR.mkdir(parents=True, exist_ok=True)
     with urlopen(ROOT + "voices.json", timeout=30) as resp:
         catalog = json.load(resp)

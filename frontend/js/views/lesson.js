@@ -38,6 +38,7 @@ export function mountLesson(main, ctx) {
   let source = "";
   let audioRequest = null;
   let warm = null;              // de volgende scene wordt al ingesproken
+  const clips = new Map();      // opnamen van deze dia, zodat opnieuw luisteren niets kost
   let ahead = null;             // {page, promise} — de volgende dia wordt al voorbereid
   let wantPlay = true;          // de student heeft de les lopen (of bewust gepauzeerd)
   let sentences = [];           // spans van de transcriptie, voor meelezen en klikken
@@ -100,6 +101,7 @@ export function mountLesson(main, ctx) {
     onchange: () => {
       voice = voiceSelect.value;
       remember(KEYS.voice, voice);
+      dropClips();              // de opnamen van deze dia zijn van de vorige stem
       playScene(index);
     } });
   const voiceRow = el("label", { class: "lesson-voice-row" }, icon("volume"), voiceSelect);
@@ -145,6 +147,11 @@ export function mountLesson(main, ctx) {
 
   function clearWarm() { warm?.controller.abort(); warm = null; }
 
+  // De opname van elke scene van déze dia blijft in het geheugen staan (een paar MB),
+  // zodat "opnieuw", een scene terug of verdergaan na een vraag meteen klinkt in
+  // plaats van een nieuwe download van een megabyte.
+  function dropClips() { clips.clear(); }
+
   function report(error, retry) {
     status.replaceChildren(document.createTextNode((error?.message || t("err_generic")) + " "),
       el("button", { class: "btn", onclick: retry }, t("retry")));
@@ -156,7 +163,7 @@ export function mountLesson(main, ctx) {
 
   function prepareNextScene() {
     const next = scenes[index + 1];
-    if (!next || warm || !root.isConnected) return;
+    if (!next || warm || !root.isConnected || clips.has(index + 1)) return;
     const controller = new AbortController();
     // Mislukken mag hier niets kosten: bij afspelen volgt een gewone poging met melding.
     warm = { scene: next, controller, clip: speech(next, controller.signal).catch(() => null) };
@@ -190,13 +197,20 @@ export function mountLesson(main, ctx) {
     updateControls();
     chat.form.hidden = false;
     status.textContent = t("tts_loading");
-    const prepared = warm?.scene === scenes[i] ? warm : null;
-    if (prepared) { warm = null; audioRequest = prepared.controller; } else { clearWarm(); audioRequest = new AbortController(); }
+    const prepared = clips.has(i) ? null : (warm?.scene === scenes[i] ? warm : null);
+    if (prepared) { warm = null; audioRequest = prepared.controller; }
+    else {
+      // Een al ingesproken scene laten staan: terugspringen naar iets wat we al
+      // hebben, hoeft het vooruitwerken voor de volgende scene niet af te breken.
+      if (!clips.has(i)) clearWarm();
+      audioRequest = new AbortController();
+    }
     try {
-      let clip = prepared ? await prepared.clip : null;
+      let clip = clips.get(i) || (prepared ? await prepared.clip : null);
       if (!active(ticket)) return;
       if (!clip) clip = await speech(scenes[i], audioRequest.signal);
       if (!active(ticket)) return;
+      clips.set(i, clip);
       timing = Array.isArray(clip.marks) ? clip.marks : [];
       source = URL.createObjectURL(clip.blob);
       audio.src = source;
@@ -318,6 +332,7 @@ export function mountLesson(main, ctx) {
     ahead = null;
     chat.reset();
     chat.form.hidden = true;
+    dropClips();
     page = ctx.page = p;
     // Waar het college gebleven is, telt net zo goed als waar je zelf las: anders
     // begint de volgende sessie weer bij de dia waar de studeermodus stopte.
