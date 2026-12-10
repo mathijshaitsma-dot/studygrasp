@@ -77,6 +77,41 @@
 .lesson-note:hover { background: var(--surface-2); color: var(--text); }
 .lesson-note[aria-current] { border-color: var(--accent); color: var(--text); font-weight: 650;
   background: var(--accent-soft); }
+/* ---------- het kladblok van de docent ---------- */
+/* Een vel wit papier naast de dia, met de hand beschreven. Daar staat wat de docent
+   er zelf bij bedenkt: een formule een stap verder, een getal om te onthouden. Het
+   handschrift komt uit het systeem, dus er hoeft geen lettertype mee de app in. */
+.lesson-paper { background: #fdfcf7; border: 1px solid #e3ddc9; border-radius: var(--radius-sm);
+  padding: 10px 12px 14px; box-shadow: 0 1px 2px rgba(18, 22, 30, .18);
+  background-image: linear-gradient(transparent 95%, rgba(90, 108, 140, .13) 95%);
+  background-size: 100% 26px; }
+.lesson-note-block + .lesson-note-block { margin-top: 6px; }
+.lesson-scribble { font-family: "Segoe Print", "Segoe Script", "Ink Free", "Bradley Hand",
+  "Comic Sans MS", cursive; font-size: 15px; color: #26406e; padding: 1px 12px 1px 15px;
+  line-height: 24px; }
+.lesson-paper .lesson-note { color: #41506b; }
+.lesson-paper .lesson-note:hover { background: #f1eee2; color: #1c2435; }
+.lesson-paper .lesson-note[aria-current] { background: #fdf3cd; border-color: #d9a826;
+  color: #1c2435; }
+
+/* ---------- ondertiteling ---------- */
+/* Onder de dia, in een eigen strook: over de dia heen zou hij juist bedekken waar
+   het potlood naar wijst. */
+.lesson-subtitle { margin: 0; max-width: min(100%, 760px); min-height: 1.5em; text-align: center;
+  font-size: 16px; line-height: 1.5; color: var(--text); background: var(--surface-2);
+  border-radius: var(--radius-sm); padding: 6px 12px; }
+.lesson-subtitle:empty { background: transparent; }
+
+/* ---------- volledig scherm ---------- */
+/* Het hele lokaal gaat mee, zodat het kladblok en de knoppen bereikbaar blijven. */
+.lesson-room:fullscreen { background: var(--bg); padding: 12px; overflow: auto; }
+/* Terugval als de browser volledig scherm weigert (iPhone, ingebed venster). */
+.lesson-cinema { position: fixed; inset: 0; z-index: 60; background: var(--bg);
+  padding: 12px; overflow: auto; }
+.lesson-room:fullscreen .lesson-board img, .lesson-cinema .lesson-board img { max-height: 74vh; }
+.lesson-room:fullscreen .lesson-subtitle, .lesson-cinema .lesson-subtitle {
+  font-size: 19px; max-width: min(100%, 980px); }
+
 .lesson-transcript { line-height: 1.6; margin: 0; color: var(--text-soft); font-size: 14px; }
 .lesson-sentence { cursor: pointer; border-radius: 4px; padding: 1px 2px; margin: 0 -2px;
   transition: background .18s var(--ease), color .18s var(--ease); }

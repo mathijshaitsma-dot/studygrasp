@@ -240,11 +240,13 @@ export const api = {
   lessonVoices: () => get("/lesson/voices"),
   // De docentstem, plus de tijdmarkeringen per zin: [[ms, startteken, aantal tekens]].
   // Daarop lopen het potlood en de meelezende transcriptie mee.
-  async lessonAudio(text, language, voice, signal) {
+  // `display` is wat er op het scherm staat als dat afwijkt van wat er wordt gezegd:
+  // een Engelse term gaat fonetisch naar de stem en blijft op het scherm zichzelf.
+  async lessonAudio({ text, language, voice, display = "", style = "" }, signal) {
     const response = await fetch(`${API_BASE}/lesson/audio`, {
       method: "POST", signal,
       headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ text, language, voice: voice || null }),
+      body: JSON.stringify({ text, language, voice: voice || null, display, style }),
     });
     if (!response.ok) await jsonOrThrow(response);
     let marks = [];

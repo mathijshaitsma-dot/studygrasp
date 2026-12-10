@@ -29,9 +29,10 @@ def fake_voice(monkeypatch):
     """Eén geïnstalleerde stem en een synthese die geen model nodig heeft."""
     calls = []
 
-    def synthesize(text, language="nl", voice=None):
-        calls.append((text, language, voice))
-        return b"RIFF-test-wave", [[0, 0, len(text)]], "nl_NL-pim-medium"
+    def synthesize(text, language="nl", voice=None, style=None, display=None):
+        calls.append((text, language, voice, lesson_voice.style_key(style), display or ""))
+        shown = display or text
+        return b"RIFF-test-wave", [[0, 0, len(shown)]], "nl_NL-pim-medium"
 
     monkeypatch.setattr(lesson_voice, "installed_voices",
                         lambda language=None: ["nl_NL-pim-medium", "nl_NL-ronnie-medium"])
@@ -46,6 +47,29 @@ def test_rotated_anchor():
         page.set_rotation(90)
         box = lesson.text_targets(page)[0]["box"]
         assert .7 < box[0] < .85 and box[1] < .1
+
+
+def test_two_drawings_stay_two_figures_behind_a_background():
+    """Een achtergrondvlak raakt alles; zonder filter is de hele dia één figuur."""
+    with fitz.open() as doc:
+        page = doc.new_page(width=800, height=600)
+        page.draw_rect(fitz.Rect(0, 0, 800, 600), color=(1, 1, 1), fill=(1, 1, 1))  # achtergrond
+        page.draw_rect(fitz.Rect(60, 80, 300, 300), color=(0, 0, 0), width=2)       # schema links
+        page.draw_circle(fitz.Point(600, 200), 90, color=(0, 0, 0), width=2)        # schema rechts
+        page.draw_rect(fitz.Rect(0, 560, 800, 585), color=(0.8, 0, 0), fill=(0.8, 0, 0))  # voetbalk
+        figures = [t for t in lesson.text_targets(page) if t["figure"]]
+    assert len(figures) == 2                       # de voetbalk telt niet mee
+    assert all(box[3] < 0.9 for box in (f["box"] for f in figures))
+
+
+def test_the_same_line_is_only_offered_once():
+    """Een ingesloten afbeelding levert dezelfde regel soms dubbel op."""
+    with fitz.open() as doc:
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((30, 45), "Cardiac output")
+        page.insert_text((30, 45), "Cardiac output")
+        texts = [t["text"] for t in lesson.text_targets(page)]
+    assert texts.count("Cardiac output") == 1
 
 
 def test_lesson_uses_owned_slide_and_reuses_plan(client, uploaded_doc, make_account, plan_calls):
@@ -171,6 +195,21 @@ def test_lesson_audio_is_cached_and_returns_marks(client, auth_headers, fake_voi
     assert len(fake_voice) == 1                                 # tweede keer uit de cache
 
 
+def test_spoken_text_and_shown_text_are_cached_apart(client, auth_headers, fake_voice):
+    """Een Engelse term gaat fonetisch naar de stem, maar staat gewoon op het scherm."""
+    body = {"text": "Dat heet de kardiek autpoet.", "display": "Dat heet de cardiac output.",
+            "language": "nl-NL", "style": "lively"}
+    response = client.post("/lesson/audio", json=body, headers=auth_headers)
+    assert response.status_code == 200
+    # De markeringen wijzen naar de tekst die de student ziet, niet naar de uitspraak.
+    assert response.headers["x-speech-marks"] == f"[[0,0,{len(body['display'])}]]"
+    assert fake_voice[-1][3] == "lively" and fake_voice[-1][4] == body["display"]
+    # Zonder schermtekst is het een andere opname, met een eigen plek in de cache.
+    client.post("/lesson/audio", json={"text": body["text"], "language": "nl-NL"},
+                headers=auth_headers)
+    assert len(fake_voice) == 2
+
+
 def test_lesson_audio_without_voice_is_honest(client, auth_headers, monkeypatch):
     monkeypatch.setattr(lesson_voice, "installed_voices", lambda language=None: [])
     response = client.post("/lesson/audio", json={"text": "Hoi", "language": "nl-NL"}, headers=auth_headers)
@@ -180,8 +219,10 @@ def test_lesson_audio_without_voice_is_honest(client, auth_headers, monkeypatch)
 def test_lesson_voices_lists_installed_only(client, auth_headers, fake_voice):
     voices = client.get("/lesson/voices", headers=auth_headers).json()["voices"]
     assert voices["nl"][0] == {"id": "nl_NL-pim-medium", "label": lesson_voice.VOICE_LABELS["nl_NL-pim-medium"],
-                               "default": True, "heavy": False}
+                               "default": True, "heavy": False, "lively": False}
     assert voices["nl"][1]["default"] is False
+    # Ronnie varieert het meest in toonhoogte; daar begint een levendig college mee.
+    assert voices["nl"][1]["lively"] is True
 
 
 def test_read_aloud_falls_back_to_local_voice(client, auth_headers, fake_voice, monkeypatch):

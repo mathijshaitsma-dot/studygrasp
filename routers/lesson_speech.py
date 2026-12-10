@@ -22,10 +22,21 @@ class LessonSpeech(BaseModel):
     text: str = Field(min_length=1, max_length=1600)
     language: str = Field(default="nl-NL", max_length=80)
     voice: str | None = Field(default=None, max_length=80)
+    # Wat er op het scherm staat, als dat afwijkt van wat er wordt gezegd (een Engelse
+    # term wordt fonetisch ingesproken). De tijdmarkeringen horen bij déze tekst.
+    display: str = Field(default="", max_length=1600)
+    style: str = Field(default="", max_length=16)
 
 
-def _cache_key(text: str, voice: str) -> str:
-    return core.sha256_text(f"{lesson_voice.ENGINE}|{lesson_voice.REVISION}|{voice}|{text}")
+def _cache_key(text: str, voice: str, style: str = "", display: str = "") -> str:
+    """Sleutel van één opname. De rustige stijl zonder eigen schermtekst houdt bewust
+    de oude vorm, zodat alles wat al is ingesproken in de cache blijft tellen."""
+    extra = ""
+    if lesson_voice.style_key(style) != lesson_voice.DEFAULT_STYLE:
+        extra += f"|{lesson_voice.style_key(style)}"
+    if display and display != text:
+        extra += f"|toon:{core.sha256_text(display)[:16]}"
+    return core.sha256_text(f"{lesson_voice.ENGINE}|{lesson_voice.REVISION}|{voice}{extra}|{text}")
 
 
 def _marks_header(marks) -> dict[str, str]:
@@ -34,9 +45,9 @@ def _marks_header(marks) -> dict[str, str]:
     return {"X-Speech-Marks": json.dumps(marks, separators=(",", ":"))}
 
 
-def cached(text: str, voice: str):
+def cached(text: str, voice: str, style: str = "", display: str = ""):
     """(pad, markeringen) als deze zin al eerder is ingesproken, anders None."""
-    key = _cache_key(text, voice)
+    key = _cache_key(text, voice, style, display)
     path = core.cache_store.blob_local_path("tts_cache", key + ".wav")
     marks = core.cache_store.get_json("tts_marks", key)
     if path is not None and marks is not None:
@@ -44,24 +55,25 @@ def cached(text: str, voice: str):
     return None
 
 
-def render(text: str, language: str, voice: str) -> tuple[bytes, list]:
+def render(text: str, language: str, voice: str, style: str = "",
+           display: str = "") -> tuple[bytes, list]:
     """Synthetiseer en cache. Blokkeert; roep dit nooit vanuit de event-loop aan.
 
     Het voorbereiden op de achtergrond en het echte afspelen vragen vaak exact dezelfde
     zin. Zonder claim zou de student de volle synthesetijd wachten terwijl dezelfde
     opname al werd gemaakt; nu lift de tweede aanvrager mee op de eerste.
     """
-    claim = "lesson-voice-" + _cache_key(text, voice)
+    claim = "lesson-voice-" + _cache_key(text, voice, style, display)
     event, claimed = core.claim_generation(claim)
     if not claimed:
         event.wait(timeout=120)
-        hit = cached(text, voice)
+        hit = cached(text, voice, style, display)
         if hit:
             return Path(hit[0]).read_bytes(), hit[1]
         event, claimed = core.claim_generation(claim)   # de ander is mislukt: zelf doen
     try:
-        data, marks, used = lesson_voice.synthesize(text, language, voice)
-        key = _cache_key(text, used)
+        data, marks, used = lesson_voice.synthesize(text, language, voice, style, display)
+        key = _cache_key(text, used, style, display)
         core.cache_store.put_blob("tts_cache", key + ".wav", data, "audio/wav")
         core.cache_store.put_json("tts_marks", key, {"marks": marks})
         core.prune_derived_cache()
@@ -71,7 +83,8 @@ def render(text: str, language: str, voice: str) -> tuple[bytes, list]:
             core.release_generation(claim)
 
 
-def ensure(text: str, language: str, voice: str | None = None):
+def ensure(text: str, language: str, voice: str | None = None, style: str = "",
+           display: str = ""):
     """(pad op schijf, markeringen) — spreekt de tekst in als dat nog niet gebeurd is.
 
     Ook het gewone voorlezen in de studeermodus loopt hierlangs, want de neurale
@@ -80,17 +93,18 @@ def ensure(text: str, language: str, voice: str | None = None):
     name = lesson_voice.resolve_voice(language, voice)
     if not name:
         raise FileNotFoundError(f"geen lesstem geïnstalleerd voor {language}")
-    hit = cached(text, name)
+    hit = cached(text, name, style, display)
     if hit:
         return hit
-    _, marks = render(text, language, name)
-    path = core.cache_store.blob_local_path("tts_cache", _cache_key(text, name) + ".wav")
+    _, marks = render(text, language, name, style, display)
+    path = core.cache_store.blob_local_path("tts_cache", _cache_key(text, name, style, display) + ".wav")
     if path is None:
         raise RuntimeError("audio kon niet worden opgeslagen")
     return path, marks
 
 
-def prewarm(texts, language: str, voice: str | None = None, limit: int = 3) -> None:
+def prewarm(texts, language: str, voice: str | None = None, limit: int = 3,
+            style: str = "") -> None:
     """Spreek de eerste scenes van een dia alvast in, op de achtergrond.
 
     Het lesplan maken kost de AI een paar seconden; die tijd gebruiken we om de stem
@@ -101,15 +115,16 @@ def prewarm(texts, language: str, voice: str | None = None, limit: int = 3) -> N
     name = lesson_voice.resolve_voice(language, voice)
     if not name:
         return
-    for text in list(texts)[:limit]:
-        if text and not cached(text, name):
-            _warm_pool.submit(_warm_one, text, language, name)
+    for item in list(texts)[:limit]:
+        text, display = item if isinstance(item, tuple) else (item, "")
+        if text and not cached(text, name, style, display):
+            _warm_pool.submit(_warm_one, text, language, name, style, display)
 
 
-def _warm_one(text: str, language: str, voice: str) -> None:
+def _warm_one(text: str, language: str, voice: str, style: str = "", display: str = "") -> None:
     try:
-        if not cached(text, voice):
-            render(text, language, voice)
+        if not cached(text, voice, style, display):
+            render(text, language, voice, style, display)
     except Exception as error:   # pragma: no cover - voorbereiding mag nooit storen
         core.logger.info("Voorbereiden lesstem overgeslagen (%s)", type(error).__name__)
 
@@ -122,8 +137,11 @@ def lesson_voices(request: Request):
     for language in lesson_voice.CATALOG:
         installed = lesson_voice.installed_voices(language)
         if installed:
+            # "lively" markeert de stem die het meest in toonhoogte varieert: die kiest
+            # de speler vanzelf bij een levendige voordracht.
+            lively = lesson_voice.lively_voice(language)
             voices[language] = [{"id": name, "label": lesson_voice.VOICE_LABELS.get(name, name),
-                                 "default": index == 0,
+                                 "default": index == 0, "lively": name == lively,
                                  "heavy": name in lesson_voice.HEAVY_VOICES}
                                 for index, name in enumerate(installed)]
     return {"voices": voices}
@@ -136,14 +154,14 @@ def lesson_audio(req: LessonSpeech, request: Request):
     if not voice:
         core.raise_api_error(422, "TTS_UNAVAILABLE",
                              "Voor deze taal staat geen docentstem op de server.")
-    hit = cached(req.text, voice)
+    hit = cached(req.text, voice, req.style, req.display)
     if hit:
         path, marks = hit
         return FileResponse(path, media_type="audio/wav", headers=_marks_header(marks))
     if not core.rate_limit.check("lesson-speech:" + user["id"], max_per_window=60):
         core.raise_api_error(429, "RATE_LIMITED", "Wacht even voordat je de stem opnieuw start.")
     try:
-        data, marks = render(req.text, req.language, voice)
+        data, marks = render(req.text, req.language, voice, req.style, req.display)
     except Exception as error:
         core.logger.warning("Docentstem %s mislukt (%s)", voice, type(error).__name__)
         core.raise_api_error(503, "TTS_UNAVAILABLE", "De docentstem is nu niet beschikbaar.",

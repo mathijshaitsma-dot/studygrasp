@@ -28,7 +28,7 @@ from routers import lesson_speech
 
 router = APIRouter()
 
-PLAN_VERSION = "lesson-v16"
+PLAN_VERSION = "lesson-v17"
 LANGUAGE_NAMES = {"nl": "Dutch (Nederlands)", "en": "English", "fr": "French (français)",
                   "de": "German (Deutsch)", "es": "Spanish (español)"}
 MAX_PREVIOUS_CHARS = 1200
@@ -55,7 +55,14 @@ class Mark(BaseModel):
 
 class Scene(BaseModel):
     narration: str = Field(min_length=1, max_length=1200)
+    # Dezelfde zinnen, maar gespeld zoals de stem ze moet uitspreken. Een Nederlandse
+    # stem leest "cardiac output" met Nederlandse klanken en dan is het onverstaanbaar;
+    # "kardiek autpoet" klinkt wél als de term. Het scherm toont narration.
+    spoken: str = Field(default="", max_length=1400)
     note: str = Field(min_length=1, max_length=120)
+    # Wat de docent erbij op zijn kladblok schrijft: een formule, een getal, een
+    # ezelsbruggetje — niet wat al op de dia staat.
+    board: list[str] = Field(default_factory=list, max_length=3)
     # Verplicht, met kind "none" als uitweg. Als optionele lijst liet het model het
     # aanwijzen gewoon weg, en dan praat de docent zonder iets te laten zien.
     marks: list[Mark] = Field(min_length=1, max_length=3)
@@ -80,9 +87,15 @@ def text_targets(page):
             text = "".join(span["text"] for span in line["spans"]).strip()
             rect = (fitz.Rect(line["bbox"]) * page.rotation_matrix) & bounds
             if text and not rect.is_empty and not _page_number(text, rect, bounds):
-                targets.append({"text": text[:500], "box": [
-                    rect.x0 / bounds.width, rect.y0 / bounds.height,
-                    rect.x1 / bounds.width, rect.y1 / bounds.height], "figure": False})
+                box = [rect.x0 / bounds.width, rect.y0 / bounds.height,
+                       rect.x1 / bounds.width, rect.y1 / bounds.height]
+                # Dia's met een ingesloten afbeelding leveren dezelfde regel soms twee
+                # keer op. Twee nummers voor één regel kosten plek in de lijst en laten
+                # het model naar hetzelfde wijzen alsof het iets anders is.
+                if any(t["text"] == text[:500] and _box_same(t["box"], box) > 0.9
+                       for t in targets):
+                    continue
+                targets.append({"text": text[:500], "box": box, "figure": False})
     figures = []
     for info in page.get_image_info():
         rect = (fitz.Rect(info["bbox"]) * page.rotation_matrix) & bounds
@@ -106,6 +119,12 @@ def text_targets(page):
         # losse labels in een echte figuur vullen er maar een fractie van.
         covered = sum((rect & line).get_area() for line in lines)
         if covered > 0.55 * max(1.0, rect.get_area()):
+            continue
+        # Een voet- of kopbalk loopt van rand tot rand en is maar een paar procent
+        # hoog. Daar valt niets in aan te wijzen; een cirkel eromheen is een streep
+        # dwars over de dia.
+        if (rect.height < 0.06 * bounds.height and rect.width > 0.7 * bounds.width) or \
+           (rect.width < 0.06 * bounds.width and rect.height > 0.7 * bounds.height):
             continue
         # Dia's stapelen vaak meerdere afbeeldingen op dezelfde plek. Twee nummers voor
         # hetzelfde plaatje leveren twee cirkels over elkaar op; houd de grootste.
@@ -133,11 +152,23 @@ def _page_number(text: str, rect, bounds) -> bool:
 
 
 def _drawing_clusters(page) -> list:
-    """Samenhangende tekeningen op de dia (een grafiek, een schema, een tabelkader)."""
+    """Samenhangende tekeningen op de dia (een grafiek, een schema, een tabelkader).
+
+    Een dia heeft vaak een achtergrondvlak of een kader om de hele pagina. Dat raakt
+    alles, dus zonder die eruit te filteren smelt de hele dia samen tot één cluster:
+    twee losse schema's naast elkaar zijn dan niet meer te onderscheiden en er valt
+    niets aan te wijzen.
+    """
     try:
-        clusters = page.cluster_drawings()
+        page_area = max(1.0, page.rect.get_area())
+        drawings = [d for d in page.get_drawings()
+                    if fitz.Rect(d["rect"]).get_area() <= 0.5 * page_area]
+        clusters = page.cluster_drawings(drawings=drawings)
     except Exception:                          # oudere MuPDF, of een pagina die niet wil
-        return []
+        try:
+            clusters = page.cluster_drawings()
+        except Exception:
+            return []
     return [rect * page.rotation_matrix for rect in clusters]
 
 
@@ -257,6 +288,9 @@ For every scene write:
   do or conclude. Use a concrete example or a number when it clarifies. Vary sentence length, use
   everyday words for hard ideas, and let each scene follow on from the previous one with a real
   connection ("that is exactly why...", "so if you halve this..."). Address the student directly.
+  This is also the text the student reads along with on screen, so every word keeps its ordinary
+  spelling, a foreign term included ("shear stress", never "sjier stres"): respelling belongs in
+  spoken and nowhere else.
   Write what should be heard: no markdown, no bullet points, no headings, no stage directions,
   no "on this slide you see", no repeated welcomes, no reading the slide out loud word for word.
   Never announce the slide's title or say where a line is printed ("the title at the top
@@ -265,10 +299,26 @@ For every scene write:
   ("the fourth power of the radius", "one hundred and twenty millimetres of mercury").
   Spell {name} with its own letters and accents (ä ö ü ß, é è ê ç, ñ, ï): never write
   them as ae, oe, ue, ss or a bare vowel, because the voice reads exactly what is there.
+- spoken: narration again, letter for letter, with one kind of change and no other. The voice can
+  only read {name} spelling, so a word from ANOTHER language comes out unintelligible. Respell only
+  those words, the way someone would have to write them in {name} to say them right ("cardiac
+  output" -> "kardiek autpoet", "shear stress" -> "sjier stres"). Every {name} word stays untouched,
+  including a {name} word that was borrowed long ago and is said the {name} way (viscositeit, flow,
+  elastance): changing even one letter of those makes the voice mispronounce a word it had right.
+  Same sentences, same order, same punctuation. Leave spoken empty when there is no foreign word.
 - note: 2 to 6 words, like what a teacher writes on the blackboard while saying this. No sentence.
+- board: what you write on your own notepad beside the slide while you say this, 0 to 3 very short
+  lines, in {name}. This is your own handwriting, not a copy of the slide: a formula a step further,
+  the units, a number worth remembering, a comparison, a rule of thumb, or the one word a student
+  should take away. A line is at most 40 characters, holds no markdown, and writes a Greek letter as
+  the letter itself (η, Δ, π), a sign as the sign itself (≠, ≈, ×, ↑) and a subscript the way you
+  would write it by hand (v_gem, R_totaal). Leave it empty in a
+  scene where you add nothing of your own; most slides are worth one or two lines in all.
 - marks: 1 to 3 things you point at with your pencil while you talk, in the order you point at them.
   Pointing is half of teaching, so nearly every scene marks something.
-{targets_help}  Never point twice at the same thing.
+{targets_help}  Never draw the same box twice: a second ring around something you already ringed is
+  thrown away and then that scene points at nothing. Staying with the same figure is fine —
+  point at another part of it, with your own box_2d around just that part.
   `at` is the zero-based number of the sentence in your narration during which the pencil draws:
   point at something only while you are actually talking about it, so name it in that sentence.
   kind "none" means "I point at nothing here". It is only allowed when the slide holds nothing
@@ -319,12 +369,18 @@ def lesson(req: LessonRequest, request: Request):
     core.quota_gate(request, cost=1, unlock_key=f"lesson:{key}")
     cached = core.cache_store.get_json("ai_cache", key)
     if cached:
-        lesson_speech.prewarm([scene["narration"] for scene in cached["scenes"]], req.language)
+        lesson_speech.prewarm(_speech_texts(cached["scenes"]), req.language)
         return cached
     payload = build_lesson(req, meta, total_pages)
     core.cache_store.put_json("ai_cache", key, payload)
-    lesson_speech.prewarm([scene["narration"] for scene in payload["scenes"]], req.language)
+    lesson_speech.prewarm(_speech_texts(payload["scenes"]), req.language)
     return payload
+
+
+def _speech_texts(scenes) -> list[tuple[str, str]]:
+    """(wat de stem zegt, wat de student leest) per scene, voor het voorbereiden."""
+    return [(scene.get("spoken") or scene["narration"],
+             scene["narration"] if scene.get("spoken") else "") for scene in scenes]
 
 
 def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
@@ -383,7 +439,16 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
                 kind = "circle"
             marks.append({"kind": kind, "boxes": boxes,
                           "at": max(0, min(mark.at, len(spoken) - 1))})
-        scenes.append({"narration": scene.narration.strip(), "note": scene.note.strip(), "marks": marks})
+        narration = scene.narration.strip()
+        # De fonetische versie telt alleen als hij zin voor zin gelijk loopt; anders
+        # zouden meelezen en aanwijzen op de verkeerde zin uitkomen.
+        spoken_text = (scene.spoken or "").strip()
+        if spoken_text and (spoken_text == narration
+                            or len(lesson_voice.sentences(spoken_text)) != len(spoken)):
+            spoken_text = ""
+        board = [line.strip() for line in scene.board if line and line.strip()][:3]
+        scenes.append({"narration": narration, "spoken": spoken_text,
+                       "note": scene.note.strip(), "board": board, "marks": marks})
     blind = sum(1 for scene in scenes if not scene["marks"])
     if blind or invalid or repeated or refused:
         # Zichtbaar in het log, want dit is precies wat een college saai maakt: de

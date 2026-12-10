@@ -26,6 +26,7 @@ import os
 import re
 import threading
 import wave
+import zlib
 from functools import lru_cache
 from pathlib import Path
 
@@ -101,6 +102,19 @@ VOICE_PACE = {                       # gemeten op 2026-12-10
 }
 DEFAULT_PACE = 1.10
 # Stilte na een zin, op het leesteken waarmee hij eindigt (milliseconden).
+# Twee manieren van vertellen. "rustig" is de docent die rustig uitlegt; "levendig"
+# praat iets vlotter, laat kortere stiltes vallen en varieert per zin in toonhoogte,
+# zodat het verhaal niet in één toon wegzakt. De variatie is afgeleid van de zin zelf,
+# dus dezelfde zin klinkt altijd hetzelfde en de cache blijft kloppen.
+STYLES = {
+    "calm": {"pace": 1.0, "pause": 1.0, "swing": 0.0, "lift": 0.0},
+    "lively": {"pace": 0.95, "pause": 0.76, "swing": 0.09, "lift": 0.12},
+}
+DEFAULT_STYLE = "calm"
+# Gemeten op 2026-12-11: de stem met het grootste toonhoogtebereik per taal (Ronnie
+# varieert bijna twee keer zo veel als Pim). Een vlakke stem leest je in slaap, dus
+# bij "levendig" begint de app met deze stem — tenzij de student er zelf een koos.
+LIVELY_VOICES = {"nl": "nl_NL-ronnie-medium", "en": "en_GB-alba-medium"}
 PAUSE_MS = {".": 300, "!": 320, "?": 340, ":": 260, ";": 230, ",": 170, "…": 420, "": 280}
 PARAGRAPH_PAUSE_MS = 520
 LEAD_IN_MS = 60
@@ -436,6 +450,61 @@ def _sentence_pace(sentence: str, voice: str, first: bool) -> float:
     return round(min(1.3, max(0.8, factor)), 4)
 
 
+def style_key(style: str | None) -> str:
+    """De gevraagde voordracht, of de rustige als hij niet bestaat."""
+    name = (style or "").strip().lower()
+    return name if name in STYLES else DEFAULT_STYLE
+
+
+def lively_voice(language: str | None) -> str | None:
+    """De levendigste stem van deze taal, als die geïnstalleerd is."""
+    name = LIVELY_VOICES.get(language_key(language))
+    return name if name and name in installed_voices(language) else None
+
+
+def _swing(sentence: str, index: int, total: int, style: dict) -> tuple[float, float, float]:
+    """(toonhoogte, volume, tempo) van één zin, als factor rond 1.
+
+    Mensen praten niet op één toon: een vraag gaat omhoog, een slotzin zakt, en
+    daartussen varieert het per zin. We leiden die variatie af uit de zin zelf
+    (crc32), zodat ze willekeurig klinkt maar altijd hetzelfde is.
+    """
+    swing = style["swing"]
+    if swing <= 0:
+        return 1.0, 1.0, 1.0
+    seed = zlib.crc32(sentence.encode("utf-8"))
+    spread = (seed % 1000) / 1000 - 0.5
+    pitch = 1 + spread * swing
+    tempo = 1 + ((seed // 1000) % 1000) / 1000 * 0.08 - 0.04
+    end = sentence.strip()[-1:] if sentence.strip() else ""
+    if end == "?":
+        pitch *= 1.04                        # vraag eindigt hoger
+        tempo *= 1.04                        # en krijgt de tijd om te landen
+    elif end == "!":
+        pitch *= 1.03
+        tempo *= 0.96                        # uitroep juist kort en fel
+    if index == 0:
+        pitch *= 1.025                       # fris beginnen
+    elif total > 1 and index == total - 1:
+        pitch *= 0.97                        # en rustig afsluiten
+    if len(sentence) < 50:
+        tempo *= 0.97                        # korte zin: tik sneller
+    return (round(min(1.12, max(0.9, pitch)), 4),
+            round(min(1.1, max(0.9, 1 + spread * style["lift"])), 4),
+            round(min(1.1, max(0.9, tempo)), 4))
+
+
+def _shift_pitch(block, factor: float):
+    """Zelfde duur, andere toonhoogte: uitrekken bij de synthese, hier weer inkorten."""
+    import numpy as np
+    if abs(factor - 1) < 0.002 or block.size < 8:
+        return block
+    target = max(1, int(round(block.size / factor)))
+    source = np.arange(block.size, dtype="float32")
+    wanted = np.linspace(0, block.size - 1, target, dtype="float32")
+    return np.interp(wanted, source, block.astype("float32")).astype("int16")
+
+
 # =========================================================
 # SYNTHESE
 # =========================================================
@@ -475,14 +544,20 @@ def _fade_edges(block, rate: int):
     return block.astype("int16")
 
 
-def synthesize(text: str, language: str | None = "nl", voice: str | None = None
+def synthesize(text: str, language: str | None = "nl", voice: str | None = None,
+               style: str | None = None, display: str | None = None
                ) -> tuple[bytes, list[list[int]], str]:
     """(WAV-bytes, markeringen, gebruikte stem).
 
-    Markeringen zijn [starttijd in ms, startteken, aantal tekens] per zin, gemeten in
-    de originele tekst. Elke zin gaat los door het model: dat geeft controle over het
-    tempo en over de stilte ertussen, en levert de exacte tijdlijn op waar het potlood
-    en de transcriptie op meelopen.
+    Markeringen zijn [starttijd in ms, startteken, aantal tekens] per zin. Elke zin gaat
+    los door het model: dat geeft controle over het tempo en over de stilte ertussen, en
+    levert de exacte tijdlijn op waar het potlood en de transcriptie op meelopen.
+
+    `display` is de tekst die de student te zien krijgt, als die afwijkt van wat er
+    wordt uitgesproken: een Engelse term staat op het scherm als "cardiac output" en
+    gaat als "kardiek autpoet" naar de stem, anders leest een Nederlandse stem hem
+    onverstaanbaar voor. De markeringen wijzen dan naar de zinnen van `display`, zodat
+    meelezen en aanwijzen blijven kloppen.
     """
     import numpy as np
     from piper_tts import SynthesisConfig
@@ -495,6 +570,13 @@ def synthesize(text: str, language: str | None = "nl", voice: str | None = None
     spans = sentences(source)
     if not spans:
         raise ValueError("geen tekst om voor te dragen")
+    shown = (display or "").strip()
+    seen = sentences(shown) if shown else []
+    # Alleen koppelen als het zin voor zin gelijk loopt; anders is meelezen erger dan
+    # geen meelezen en houden we de uitgesproken tekst aan.
+    if len(seen) != len(spans):
+        shown, seen = source, spans
+    mood = STYLES[style_key(style)]
 
     # Het slot zit om één zin, niet om de hele opname. Een lange voorleesbeurt in de
     # studeermodus (duizenden tekens) zou anders minutenlang de docentstem blokkeren,
@@ -512,20 +594,25 @@ def synthesize(text: str, language: str | None = "nl", voice: str | None = None
         spoken = speech_text(raw, lang)
         if not spoken:
             continue
-        pace = base * _sentence_pace(raw, name, index == 0)
+        pitch, volume, tempo = _swing(raw, index, len(spans), mood)
+        # De zin wordt net zoveel langer ingesproken als hij straks korter wordt
+        # gemaakt: de toonhoogte verschuift, de duur blijft kloppen.
+        pace = base * _sentence_pace(raw, name, index == 0) * mood["pace"] * tempo * pitch
         with _inference_lock:
             audio = [chunk.audio_int16_array for chunk in model.synthesize(
-                spoken, SynthesisConfig(length_scale=pace, normalize_audio=False, sentence_silence=0.12))]
+                spoken, SynthesisConfig(length_scale=pace, normalize_audio=False,
+                                        sentence_silence=0.12, volume=volume))]
         if not audio:
             continue
-        block = _fade_edges(np.concatenate(audio), rate)
-        marks.append([int(samples * 1000 / rate), start, length])
+        block = _fade_edges(_shift_pitch(np.concatenate(audio), pitch), rate)
+        marks.append([int(samples * 1000 / rate), seen[index][0], seen[index][1]])
         blocks.append(block)
         samples += len(block)
         following = spans[index + 1] if index + 1 < len(spans) else None
         if following:
             gap = source[start + length:following[0]]
-            pause = _silence(_pause_after(raw, source[following[0]:following[0] + 12], gap), rate)
+            rest = _pause_after(raw, source[following[0]:following[0] + 12], gap)
+            pause = _silence(int(rest * mood["pause"]), rate)
             blocks.append(pause)
             samples += len(pause)
     blocks.append(_silence(TAIL_MS, rate))

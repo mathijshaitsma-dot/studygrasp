@@ -14,8 +14,10 @@ import { t, uiLocale } from "../i18n.js";
 const LANGUAGES = { "nl-NL": "Nederlands", "en-GB": "English", "fr-FR": "Français",
                     "de-DE": "Deutsch", "es-ES": "Español" };
 const SPEEDS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
+const STYLES = ["lively", "calm"];
 const KEYS = { language: "sc.lessonLanguage", voice: "sc.lessonVoice",
-               speed: "sc.lessonSpeed", auto: "sc.lessonAuto" };
+               speed: "sc.lessonSpeed", auto: "sc.lessonAuto",
+               style: "sc.lessonStyle", subs: "sc.lessonSubtitles" };
 
 function recall(key, fallback = null) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
@@ -50,11 +52,16 @@ export function mountLesson(main, ctx) {
   let voice = recall(KEYS.voice) || "";
   let speed = Number(recall(KEYS.speed, "1")) || 1;
   let auto = recall(KEYS.auto, "1") !== "0";
+  let style = STYLES.includes(recall(KEYS.style, "")) ? recall(KEYS.style) : "lively";
+  let subtitles = recall(KEYS.subs, "0") === "1";
 
   const audio = el("audio", { preload: "auto", "aria-label": t("lesson_title") });
   const image = el("img", { alt: "", onload: () => pencil.fit(image) });
   const pencil = pencilBoard(audio);
   const board = el("div", { class: "lesson-board" }, image, pencil.layer);
+  // Onder de dia, nooit eroverheen: een ondertitel die de dia bedekt, bedekt precies
+  // waar het potlood naar wijst.
+  const subtitle = el("p", { class: "lesson-subtitle", hidden: !subtitles, "aria-live": "off" });
 
   // ---------- bediening ----------
   const playButton = el("button", { class: "btn primary lesson-play", onclick: toggle },
@@ -78,8 +85,67 @@ export function mountLesson(main, ctx) {
   const rate = el("select", { class: "lesson-rate", "aria-label": t("lesson_speed"),
     onchange: () => { speed = Number(rate.value); audio.playbackRate = speed; remember(KEYS.speed, speed); } },
     ...SPEEDS.map(value => el("option", { value, selected: value === speed }, value + "×")));
+  const subsButton = el("button", { class: "btn icon-btn", "aria-pressed": String(subtitles),
+    title: t("lesson_subtitles"), "aria-label": t("lesson_subtitles"),
+    onclick: () => setSubtitles(!subtitles) }, icon(subtitles ? "eye" : "eye-off"));
+  const fullButton = el("button", { class: "btn icon-btn", title: t("lesson_fullscreen"),
+    "aria-label": t("lesson_fullscreen"), onclick: toggleFullscreen }, icon("focus"));
+  const styleSelect = el("select", { class: "lesson-rate", "aria-label": t("lesson_style"),
+    onchange: () => {
+      style = styleSelect.value;
+      remember(KEYS.style, style);
+      fillVoices();             // levendig luisteren begint bij de levendigste stem
+      dropClips();              // dezelfde zin, andere voordracht: opnieuw inspreken
+      playScene(index);
+    } }, ...STYLES.map(value => el("option", { value, selected: value === style },
+      t(value === "lively" ? "lesson_style_lively" : "lesson_style_calm"))));
   const bar = el("div", { class: "lesson-bar" }, playButton, backButton, forwardButton,
-    seek, time, previousScene, counter, nextScene, replay, rate);
+    seek, time, previousScene, counter, nextScene, replay, rate, styleSelect,
+    subsButton, fullButton);
+
+  function setSubtitles(on) {
+    subtitles = on;
+    remember(KEYS.subs, on ? "1" : "0");
+    subtitle.hidden = !on;
+    subsButton.setAttribute("aria-pressed", String(on));
+    subsButton.firstChild.replaceWith(icon(on ? "eye" : "eye-off"));
+    if (on) highlightSentence();
+  }
+
+  // Het hele lokaal gaat op volledig scherm, niet alleen de dia: zo blijven het
+  // kladblok, de knoppen en de ondertiteling gewoon bereikbaar. Lukt echt volledig
+  // scherm niet — een iPhone staat het voor een div niet toe, en in een ingebed
+  // venster is het geblokkeerd — dan vult het lokaal het scherm met CSS. Voor de
+  // student is dat hetzelfde; alleen de menubalk van de browser blijft staan.
+  let cinema = false;
+
+  function showFull(on) {
+    cinema = on;
+    root.classList.toggle("lesson-cinema", on);
+    syncFullButton();
+  }
+
+  function syncFullButton() {
+    const on = cinema || !!document.fullscreenElement;
+    fullButton.setAttribute("aria-pressed", String(on));
+    fullButton.title = on ? t("lesson_fullscreen_exit") : t("lesson_fullscreen");
+    fullButton.setAttribute("aria-label", fullButton.title);
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) { document.exitFullscreen?.(); return; }
+    if (cinema) { showFull(false); return; }
+    let asked = null;
+    try { asked = root.requestFullscreen?.(); } catch { asked = null; }
+    if (asked?.then) asked.then(() => showFull(false), () => showFull(true));
+    else if (!asked) showFull(true);
+  }
+
+  function onFullscreenChange() {
+    if (document.fullscreenElement === root) showFull(false);
+    syncFullButton();
+  }
+  document.addEventListener("fullscreenchange", onFullscreenChange);
 
   // ---------- navigatie en instellingen ----------
   const title = el("strong", { class: "lesson-slide-title" });
@@ -116,14 +182,15 @@ export function mountLesson(main, ctx) {
   const status = el("div", { class: "lesson-status", role: "status" });
   const chat = lessonChat(ctx, () => ({ page, language, scene: scenes[index] }), pauseForQuestion);
   const panel = el("aside", { class: "lesson-panel" },
-    el("h2", { class: "lesson-panel-title" }, t("lesson_notes_title")), notes,
+    el("h2", { class: "lesson-panel-title" }, t("lesson_notes_title")),
+    el("div", { class: "lesson-paper" }, notes),
     el("h2", { class: "lesson-panel-title" }, t("lesson_transcript_title")), transcript,
     status, chat.form);
   const root = el("section", { class: "lesson-room" },
     el("div", { class: "lesson-nav" }, previousPage, title, nextPage, voiceRow, languageSelect,
       el("label", { class: "lesson-auto" }, autoBox, " ", t("lesson_continue"))),
     el("div", { class: "lesson-layout" },
-      el("div", { class: "lesson-stage" }, board, bar, audio), panel));
+      el("div", { class: "lesson-stage" }, board, subtitle, bar, audio), panel));
   main.append(root);
 
   // =========================================================
@@ -158,7 +225,13 @@ export function mountLesson(main, ctx) {
   }
 
   function speech(scene, signal) {
-    return api.lessonAudio(scene.narration, language, voice, signal);
+    // De stem krijgt de uitspraakversie als het model die meegaf; het scherm houdt
+    // de gewone spelling, en de tijdmarkeringen horen bij die gewone spelling.
+    return api.lessonAudio({
+      text: scene.spoken || scene.narration,
+      display: scene.spoken ? scene.narration : "",
+      language, voice, style,
+    }, signal);
   }
 
   function prepareNextScene() {
@@ -176,7 +249,8 @@ export function mountLesson(main, ctx) {
     // werken als de student het college echt laat doorlopen.
     const plan = api.lesson({ file_hash: ctx.hash, page_index: target, language })
       .then(result => {
-        api.lessonAudio(result.scenes[0]?.narration || "", language, voice).catch(() => null);
+        const first = result.scenes[0];
+        if (first) speech(first).catch(() => null);
         return result;
       })
       .catch(() => null);
@@ -192,6 +266,7 @@ export function mountLesson(main, ctx) {
     index = i;
     renderNotes();
     renderTranscript(scenes[i].narration, []);
+    subtitle.textContent = "";
     seek.value = "0";
     time.textContent = "0:00";
     updateControls();
@@ -259,11 +334,16 @@ export function mountLesson(main, ctx) {
   // weergave
   // =========================================================
   function renderNotes() {
-    // Het bord vult zich terwijl de les vordert: alleen wat al gezegd is staat erop.
-    notes.replaceChildren(...scenes.slice(0, index + 1).map((scene, i) => el("button", {
-      class: "lesson-note", "aria-current": i === index ? "step" : null,
-      onclick: () => playScene(i),
-    }, scene.note)));
+    // Het kladblok vult zich terwijl de les vordert: alleen wat al gezegd is staat
+    // erop. Onder elk kopje staat wat de docent er zelf bij schreef — een formule,
+    // een getal, een ezelsbruggetje — in handschrift, buiten de dia om.
+    notes.replaceChildren(...scenes.slice(0, index + 1).map((scene, i) => el("div",
+      { class: "lesson-note-block" },
+      el("button", {
+        class: "lesson-note", "aria-current": i === index ? "step" : null,
+        onclick: () => playScene(i),
+      }, scene.note),
+      ...(scene.board || []).map(line => el("div", { class: "lesson-scribble" }, line)))));
   }
 
   function renderTranscript(text, marks) {
@@ -297,6 +377,7 @@ export function mountLesson(main, ctx) {
       if (ms + 60 >= sentences[i].at) current = i; else break;
     }
     sentences.forEach((sentence, i) => sentence.node.classList.toggle("now", i === current));
+    if (subtitles) subtitle.textContent = sentences[current].node.textContent;
   }
 
   function updateControls() {
@@ -314,8 +395,12 @@ export function mountLesson(main, ctx) {
     const code = language.slice(0, 2);
     const options = voiceChoices[code] || [];
     voiceRow.hidden = options.length < 2;
+    // Wie niets koos en levendig luistert, krijgt de stem die het meest varieert:
+    // dat scheelt precies het eentonige voorlezen waar je van wegdoezelt.
+    const preferred = (style === "lively" && options.find(option => option.lively))
+      || options.find(option => option.default);
     voiceSelect.replaceChildren(...options.map(option => el("option", {
-      value: option.id, selected: option.id === voice || (!voice && option.default),
+      value: option.id, selected: option.id === voice || (!voice && option === preferred),
       title: option.heavy ? t("lesson_voice_heavy") : null,
     }, option.label + (option.heavy ? " ·" : ""))));
   }
@@ -402,6 +487,7 @@ export function mountLesson(main, ctx) {
     // enkele knop in de balk meer indrukken.
     if (node && node !== seek && node !== document.body
         && ["BUTTON", "SELECT", "A", "SUMMARY"].includes(node.tagName)) return;
+    if (event.key === "Escape" && cinema) { event.preventDefault(); showFull(false); return; }
     if (event.key === " ") { event.preventDefault(); toggle(); }
     else if (event.key === "ArrowLeft") { event.preventDefault(); event.shiftKey ? step(-1) : nudge(-5); }
     else if (event.key === "ArrowRight") { event.preventDefault(); event.shiftKey ? step(1) : nudge(5); }
@@ -411,6 +497,8 @@ export function mountLesson(main, ctx) {
   const observer = new MutationObserver(() => {
     if (root.isConnected) return;
     document.removeEventListener("keydown", onKey);
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
+    if (document.fullscreenElement === root) document.exitFullscreen?.();
     clearWarm();
     stopClip();
     pencil.stop();
