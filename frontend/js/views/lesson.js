@@ -58,6 +58,7 @@ export function mountLesson(main, ctx) {
   let selecting = false;        // de student trekt een kader om een deel van de dia
   let drag = null;              // { rect, x0, y0, box } tijdens het slepen
   let asking = false;           // één vraag tegelijk
+  let visited = false;          // al een dia geopend? dan is bladeren mogelijk
 
   const audio = el("audio", { preload: "auto", "aria-label": t("lesson_title") });
   const image = el("img", { alt: "", onload: () => pencil.fit(image) });
@@ -284,6 +285,15 @@ export function mountLesson(main, ctx) {
     const controller = new AbortController();
     // Mislukken mag hier niets kosten: bij afspelen volgt een gewone poging met melding.
     warm = { scene: next, controller, clip: speech(next, controller.signal).catch(() => null) };
+  }
+
+  // De afbeelding alvast ophalen en het object-adres meteen weer vrijgeven: de bytes
+  // blijven in de browsercache staan, dus de volgende dia staat er zonder wachten.
+  function prefetchSlide(p) {
+    if (p < 0 || p >= ctx.doc.total_pages) return;
+    api.slideImageObjectUrl(ctx.hash, p)
+      .then(url => URL.revokeObjectURL(url))
+      .catch(() => {});
   }
 
   function prepareNextPage() {
@@ -582,10 +592,11 @@ export function mountLesson(main, ctx) {
       // Wie met de pijltjes of door het raster bladert, passeert dia's die hij niet
       // gaat beluisteren. Even wachten voor we de AI aan het werk zetten scheelt die
       // dia's een aanvraag, en de dia waar hij wél blijft hangen gaat er sneller door.
-      if (!usePrepared) {
+      if (!usePrepared && visited) {
         await new Promise(resolve => setTimeout(resolve, 250));
         if (!active(ticket)) return;
       }
+      visited = true;
       const [plan] = await Promise.all([
         usePrepared ? usePrepared.then(result => result || api.lesson({ file_hash: ctx.hash, page_index: p, language, style }))
                     : api.lesson({ file_hash: ctx.hash, page_index: p, language, style }),
@@ -594,6 +605,7 @@ export function mountLesson(main, ctx) {
       if (!active(ticket)) return;
       scenes = plan.scenes || [];
       if (!scenes.length) { status.textContent = t("lesson_finished"); return; }
+      prefetchSlide(p + 1);          // doorklikken toont de volgende dia dan meteen
       await playScene(last ? scenes.length - 1 : 0, { play: wantPlay });
     } catch (error) {
       if (active(ticket)) report(error, () => loadPage(p, { last }));
