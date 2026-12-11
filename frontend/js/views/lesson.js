@@ -7,7 +7,7 @@
 // automatisch" aanstaat — de volgende dia al voorbereid, zodat er geen stiltes vallen.
 import { pencilBoard } from "../lesson-pencil.js";
 import { api } from "../api.js";
-import { el, icon, debounce } from "../util.js";
+import { el, icon, debounce, openModal } from "../util.js";
 import { t, uiLocale } from "../i18n.js";
 
 const LANGUAGES = { "nl-NL": "Nederlands", "en-GB": "English", "fr-FR": "Français",
@@ -170,6 +170,31 @@ export function mountLesson(main, ctx) {
     icon("left"), t("prev"));
   const nextPage = el("button", { class: "btn", onclick: () => loadPage(page + 1) },
     t("next"), icon("right"));
+  const overviewButton = el("button", { class: "btn icon-btn", title: t("tip_overview"),
+    "aria-label": t("tip_overview"), onclick: openOverview }, icon("grid"));
+
+  // Alle dia's naast elkaar, zodat je niet door een college hoeft te klikken om bij
+  // dia 18 te komen. Werkt ook terwijl een les of de stem nog laadt: springen onder-
+  // breekt wat er loopt.
+  function openOverview() {
+    let close = () => {};
+    const grid = el("div", { class: "grid-ov" },
+      ...Array.from({ length: ctx.doc.total_pages }, (_, i) => {
+        const thumb = el("img", { loading: "lazy", alt: "" });
+        api.setSlideImage(thumb, ctx.hash, i).catch(() => {});
+        return el("button", { class: i === page ? "on" : "",
+          "aria-current": i === page ? "true" : null,
+          onclick: () => { close(); if (i !== page) loadPage(i); } },
+          thumb, el("span", { class: "n" }, i + 1));
+      }));
+    close = openModal(el("div", { class: "grid-wrap" },
+      el("div", { class: "search-head" }, icon("grid"),
+        el("span", { style: "flex:1;font-weight:600" },
+          t("all_slides", { name: ctx.doc.file_name })),
+        el("button", { class: "btn ghost icon-btn", title: t("close"), "aria-label": t("close"),
+          onclick: () => close() }, icon("x", "sm"))),
+      el("div", { class: "grid-scroll" }, grid)), { label: t("tip_overview") });
+  }
   const languageSelect = el("select", { class: "field", "aria-label": t("lesson_language"),
     onchange: () => {
       language = languageSelect.value;
@@ -205,7 +230,8 @@ export function mountLesson(main, ctx) {
     el("h2", { class: "lesson-panel-title" }, t("lesson_transcript_title")), transcript,
     status, chat.form);
   const root = el("section", { class: "lesson-room" },
-    el("div", { class: "lesson-nav" }, previousPage, title, nextPage, voiceRow, languageSelect,
+    el("div", { class: "lesson-nav" }, previousPage, title, nextPage, overviewButton,
+      voiceRow, languageSelect,
       el("label", { class: "lesson-auto" }, autoBox, " ", t("lesson_continue"))),
     el("div", { class: "lesson-layout" },
       el("div", { class: "lesson-stage" }, board, subtitle, bar, audio), panel));
@@ -549,11 +575,21 @@ export function mountLesson(main, ctx) {
     pencil.clear();
     updateControls();
     status.textContent = t("lesson_preparing");
+    // De dia zelf is er binnen een oogwenk en komt dus meteen in beeld; het lesplan
+    // mag er daarna bij komen.
+    const slide = api.setSlideImage(image, ctx.hash, p);
     try {
+      // Wie met de pijltjes of door het raster bladert, passeert dia's die hij niet
+      // gaat beluisteren. Even wachten voor we de AI aan het werk zetten scheelt die
+      // dia's een aanvraag, en de dia waar hij wél blijft hangen gaat er sneller door.
+      if (!usePrepared) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (!active(ticket)) return;
+      }
       const [plan] = await Promise.all([
         usePrepared ? usePrepared.then(result => result || api.lesson({ file_hash: ctx.hash, page_index: p, language, style }))
                     : api.lesson({ file_hash: ctx.hash, page_index: p, language, style }),
-        api.setSlideImage(image, ctx.hash, p),
+        slide,
       ]);
       if (!active(ticket)) return;
       scenes = plan.scenes || [];
@@ -595,6 +631,7 @@ export function mountLesson(main, ctx) {
 
   function onKey(event) {
     if (!root.isConnected || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (document.querySelector(".modal-scrim")) return;   // een dialoog heeft voorrang
     const node = document.activeElement;
     if (node && (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.isContentEditable)) {
       if (node !== seek) return;
@@ -614,6 +651,9 @@ export function mountLesson(main, ctx) {
         && ["BUTTON", "SELECT", "A", "SUMMARY"].includes(node.tagName)) return;
     else if (event.key === "ArrowLeft") { event.preventDefault(); event.shiftKey ? step(-1) : nudge(-5); }
     else if (event.key === "ArrowRight") { event.preventDefault(); event.shiftKey ? step(1) : nudge(5); }
+    // Hele dia's verder: handig in een college van dertig dia's.
+    else if (event.key === "PageDown") { event.preventDefault(); loadPage(page + 1); }
+    else if (event.key === "PageUp") { event.preventDefault(); loadPage(page - 1); }
   }
   document.addEventListener("keydown", onKey);
 
