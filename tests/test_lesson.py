@@ -333,3 +333,24 @@ def test_a_lost_multiplication_sign_is_put_back():
     assert lesson._tidy_board("CO = HR ! SV ↑") == "CO = HR × SV ↑"
     assert lesson._tidy_board("Q = A*v") == "Q = A × v"
     assert lesson._tidy_board("Let op! Dit telt") == "Let op! Dit telt"
+
+
+def test_a_slide_that_points_at_nothing_is_asked_again(client, uploaded_doc, monkeypatch):
+    """Een dia zonder één aanwijzing is een docent met zijn handen in zijn zakken."""
+    beurten = []
+
+    def generate(*args, **kwargs):
+        beurten.append(True)
+        if len(beurten) == 1:                       # eerste poging: alles geweigerd
+            return lesson.Lesson(scenes=[lesson.Scene(
+                narration="Zin een.", note="Kop", marks=[lesson.Mark(kind="none")])])
+        return lesson.Lesson(scenes=[lesson.Scene(
+            narration="Zin een.", note="Kop", marks=[lesson.Mark(anchor=0, kind="underline")])])
+    monkeypatch.setattr(lesson.core, "generate_structured", generate)
+    monkeypatch.setattr(lesson.lesson_speech, "prewarm", lambda *a, **k: None)
+    file_hash, headers = uploaded_doc
+    response = client.post("/lesson", json={"file_hash": file_hash, "page_index": 0},
+                           headers=headers)
+    assert response.status_code == 200, response.text
+    assert len(beurten) == 2
+    assert response.json()["scenes"][0]["marks"]

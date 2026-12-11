@@ -572,12 +572,26 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
         has_targets=bool(targets),
     )
     labels = json.dumps([t["text"] for t in targets], ensure_ascii=False)
-    result = core.generate_structured([core.Message(role="user", parts=[
-        core.image_part(image),
-        core.text_part("Parts of this slide you can point at, numbered from 0: " + labels)])],
-        prompt, Lesson, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
 
-    scenes, counts = assemble_scenes(result.scenes, targets)
+    def ask():
+        result = core.generate_structured([core.Message(role="user", parts=[
+            core.image_part(image),
+            core.text_part("Parts of this slide you can point at, numbered from 0: " + labels)])],
+            prompt, Lesson, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
+        return assemble_scenes(result.scenes, targets)
+
+    scenes, counts = ask()
+    # Een dia waar het potlood niets aanwijst is een docent die praat met zijn handen
+    # in zijn zakken: de student weet niet waar hij moet kijken. Dat gebeurt zelden,
+    # en dan ligt het aan deze ene poging — dus vragen we het nog één keer.
+    if targets and not any(scene["marks"] for scene in scenes):
+        core.logger.info("Lesplan dia %s wees niets aan; opnieuw gevraagd", req.page_index + 1)
+        try:
+            tweede, counts_2 = ask()
+            if any(scene["marks"] for scene in tweede):
+                scenes, counts = tweede, counts_2
+        except Exception:
+            core.logger.exception("Tweede poging voor het lesplan mislukte")
     blind = sum(1 for scene in scenes if not scene["marks"])
     if blind or any(counts.values()):
         # Zichtbaar in het log, want dit is precies wat een college saai maakt: de
