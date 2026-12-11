@@ -33,6 +33,10 @@
 }
 /* Een kader trekken om een deel van de dia, net als in uitlegmodus. */
 .lesson-board.selecting { cursor: crosshair; }
+/* Het getrokken kader blijft staan terwijl de docent nadenkt, zodat je ziet waar het
+   antwoord over gaat — maar zonder de rest van de dia te verduisteren. */
+.lesson-board .region-box.waiting { box-shadow: none; background: rgba(109, 155, 255, .1);
+  border-style: dashed; }
 
 /* ---------- het potlood ---------- */
 .lesson-ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;

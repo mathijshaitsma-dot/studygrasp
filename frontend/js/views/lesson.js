@@ -387,18 +387,26 @@ export function mountLesson(main, ctx) {
       width: Math.abs(x1 - x0) / rect.width,
       height: Math.abs(y1 - y0) / rect.height,
     };
+    const frame = drag.box;
+    drag = null;                     // het kader blijft staan terwijl de docent nadenkt
     setSelecting(false);
-    if (chosen.width >= 0.02 && chosen.height >= 0.02) askAside({ box: chosen });
+    if (chosen.width >= 0.02 && chosen.height >= 0.02) {
+      frame.classList.add("waiting");
+      askAside({ box: chosen, frame });
+    } else {
+      frame.remove();
+    }
   });
   board.addEventListener("pointercancel", () => setSelecting(false));
 
   // Een vraag of een kader levert geen lap tekst op maar gewone scenes: de docent
   // vertelt het antwoord, wijst het aan en schrijft het op zijn kladblok. Ze komen
   // achter de scene waar de student stond, zodat het college daarna gewoon doorloopt.
-  async function askAside({ question = "", box = null }) {
+  async function askAside({ question = "", box = null, frame = null }) {
     if (asking || !scenes.length) return;
     asking = true;
     chat.busy(true);
+    regionButton.disabled = true;   // één vraag tegelijk, ook via het kader
     pauseForQuestion();
     const at = index;
     const asked = question || t("region_default_q");
@@ -428,6 +436,8 @@ export function mountLesson(main, ctx) {
     } finally {
       asking = false;
       chat.busy(false);
+      regionButton.disabled = false;
+      frame?.remove();
     }
   }
 
