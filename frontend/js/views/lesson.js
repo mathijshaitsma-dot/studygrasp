@@ -7,7 +7,6 @@
 // automatisch" aanstaat — de volgende dia al voorbereid, zodat er geen stiltes vallen.
 import { pencilBoard } from "../lesson-pencil.js";
 import { api } from "../api.js";
-import { createStreamRenderer } from "../markdown.js";
 import { el, icon, debounce } from "../util.js";
 import { t, uiLocale } from "../i18n.js";
 
@@ -17,7 +16,8 @@ const SPEEDS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
 const STYLES = ["lively", "calm"];
 const KEYS = { language: "sc.lessonLanguage", voice: "sc.lessonVoice",
                speed: "sc.lessonSpeed", auto: "sc.lessonAuto",
-               style: "sc.lessonStyle", subs: "sc.lessonSubtitles" };
+               style: "sc.lessonStyle", subs: "sc.lessonSubtitles",
+               paper: "sc.lessonPaper" };
 
 function recall(key, fallback = null) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
@@ -54,6 +54,10 @@ export function mountLesson(main, ctx) {
   let auto = recall(KEYS.auto, "1") !== "0";
   let style = STYLES.includes(recall(KEYS.style, "")) ? recall(KEYS.style) : "lively";
   let subtitles = recall(KEYS.subs, "0") === "1";
+  let paperOn = recall(KEYS.paper, "1") !== "0";
+  let selecting = false;        // de student trekt een kader om een deel van de dia
+  let drag = null;              // { rect, x0, y0, box } tijdens het slepen
+  let asking = false;           // één vraag tegelijk
 
   const audio = el("audio", { preload: "auto", "aria-label": t("lesson_title") });
   const image = el("img", { alt: "", onload: () => pencil.fit(image) });
@@ -90,6 +94,12 @@ export function mountLesson(main, ctx) {
     onclick: () => setSubtitles(!subtitles) }, icon(subtitles ? "eye" : "eye-off"));
   const fullButton = el("button", { class: "btn icon-btn", title: t("lesson_fullscreen"),
     "aria-label": t("lesson_fullscreen"), onclick: toggleFullscreen }, icon("focus"));
+  const paperButton = el("button", { class: "btn icon-btn", "aria-pressed": String(paperOn),
+    title: t("lesson_notepad"), "aria-label": t("lesson_notepad"),
+    onclick: () => setPaper(!paperOn) }, icon("pencil"));
+  const regionButton = el("button", { class: "btn icon-btn", "aria-pressed": "false",
+    title: t("lesson_region"), "aria-label": t("lesson_region"),
+    onclick: () => setSelecting(!selecting) }, icon("crop"));
   const styleSelect = el("select", { class: "lesson-rate", "aria-label": t("lesson_style"),
     onchange: () => {
       style = styleSelect.value;
@@ -101,7 +111,14 @@ export function mountLesson(main, ctx) {
       t(value === "lively" ? "lesson_style_lively" : "lesson_style_calm"))));
   const bar = el("div", { class: "lesson-bar" }, playButton, backButton, forwardButton,
     seek, time, previousScene, counter, nextScene, replay, rate, styleSelect,
-    subsButton, fullButton);
+    regionButton, paperButton, subsButton, fullButton);
+
+  function setPaper(on) {
+    paperOn = on;
+    remember(KEYS.paper, on ? "1" : "0");
+    paperBox.hidden = !on;
+    paperButton.setAttribute("aria-pressed", String(on));
+  }
 
   function setSubtitles(on) {
     subtitles = on;
@@ -180,10 +197,11 @@ export function mountLesson(main, ctx) {
   const notes = el("div", { class: "lesson-notes" });
   const transcript = el("p", { class: "lesson-transcript" });
   const status = el("div", { class: "lesson-status", role: "status" });
-  const chat = lessonChat(ctx, () => ({ page, language, scene: scenes[index] }), pauseForQuestion);
-  const panel = el("aside", { class: "lesson-panel" },
+  const chat = lessonChat(question => askAside({ question }), pauseForQuestion);
+  const paperBox = el("div", { class: "lesson-paper-box", hidden: !paperOn },
     el("h2", { class: "lesson-panel-title" }, t("lesson_notes_title")),
-    el("div", { class: "lesson-paper" }, notes),
+    el("div", { class: "lesson-paper" }, notes));
+  const panel = el("aside", { class: "lesson-panel" }, paperBox,
     el("h2", { class: "lesson-panel-title" }, t("lesson_transcript_title")), transcript,
     status, chat.form);
   const root = el("section", { class: "lesson-room" },
@@ -328,6 +346,91 @@ export function mountLesson(main, ctx) {
     else { wantPlay = false; audio.pause(); }
   }
 
+  // De student trekt een kader om een grafiek: dan legt de docent precies dát stuk uit.
+  // Hetzelfde kader als in uitlegmodus, zodat het overal eender werkt.
+  const regionHint = el("div", { class: "region-hint" }, t("region_hint"));
+
+  function setSelecting(on) {
+    selecting = on;
+    board.classList.toggle("selecting", on);
+    regionButton.setAttribute("aria-pressed", String(on));
+    if (on) { board.append(regionHint); pauseForQuestion(); }
+    else { regionHint.remove(); drag?.box.remove(); drag = null; }
+  }
+
+  board.addEventListener("pointerdown", event => {
+    if (!selecting || drag || event.button !== 0) return;
+    event.preventDefault();
+    try { board.setPointerCapture(event.pointerId); } catch { /* synthetische events */ }
+    const box = el("div", { class: "region-box" });
+    board.append(box);
+    drag = { rect: image.getBoundingClientRect(), x0: event.clientX, y0: event.clientY, box };
+  });
+  board.addEventListener("pointermove", event => {
+    if (!drag) return;
+    const { rect, x0, y0, box } = drag;
+    const x = Math.max(rect.left, Math.min(event.clientX, rect.right));
+    const y = Math.max(rect.top, Math.min(event.clientY, rect.bottom));
+    box.style.left = `${Math.min(x0, x) - rect.left}px`;
+    box.style.top = `${Math.min(y0, y) - rect.top}px`;
+    box.style.width = `${Math.abs(x - x0)}px`;
+    box.style.height = `${Math.abs(y - y0)}px`;
+  });
+  board.addEventListener("pointerup", event => {
+    if (!drag) return;
+    const { rect, x0, y0 } = drag;
+    const x1 = Math.max(rect.left, Math.min(event.clientX, rect.right));
+    const y1 = Math.max(rect.top, Math.min(event.clientY, rect.bottom));
+    const chosen = {
+      x: (Math.min(x0, x1) - rect.left) / rect.width,
+      y: (Math.min(y0, y1) - rect.top) / rect.height,
+      width: Math.abs(x1 - x0) / rect.width,
+      height: Math.abs(y1 - y0) / rect.height,
+    };
+    setSelecting(false);
+    if (chosen.width >= 0.02 && chosen.height >= 0.02) askAside({ box: chosen });
+  });
+  board.addEventListener("pointercancel", () => setSelecting(false));
+
+  // Een vraag of een kader levert geen lap tekst op maar gewone scenes: de docent
+  // vertelt het antwoord, wijst het aan en schrijft het op zijn kladblok. Ze komen
+  // achter de scene waar de student stond, zodat het college daarna gewoon doorloopt.
+  async function askAside({ question = "", box = null }) {
+    if (asking || !scenes.length) return;
+    asking = true;
+    chat.busy(true);
+    pauseForQuestion();
+    const at = index;
+    const asked = question || t("region_default_q");
+    const entry = chat.open(asked, !!box);
+    status.textContent = t("lesson_asking");
+    try {
+      const context = [scenes[at]?.narration || "", chat.lastAnswer()].join(" ").trim().slice(0, 1500);
+      const data = await api.lessonAside({
+        file_hash: ctx.hash, page_index: page, language, style, question, box, context,
+      });
+      if (!root.isConnected || page !== data.page_index) return;
+      const added = (data.scenes || []).map(scene =>
+        ({ ...scene, aside: box ? t("lesson_your_region") : t("lesson_your_question") }));
+      if (!added.length) throw new Error(t("err_generic"));
+      scenes.splice(at + 1, 0, ...added);
+      // De nummering van de scenes is verschoven, dus wat al ingesproken klaarstond
+      // hoort nu bij een andere scene.
+      clearWarm();
+      dropClips();
+      chat.answer(entry, added.map(scene => scene.narration).join(" "));
+      status.textContent = "";
+      playScene(at + 1);
+    } catch (error) {
+      if (!root.isConnected) return;
+      chat.answer(entry, error?.message || t("err_generic"));
+      status.textContent = "";
+    } finally {
+      asking = false;
+      chat.busy(false);
+    }
+  }
+
   function pauseForQuestion() {
     wantPlay = false;
     audio.pause();
@@ -341,7 +444,8 @@ export function mountLesson(main, ctx) {
     // erop. Onder elk kopje staat wat de docent er zelf bij schreef — een formule,
     // een getal, een ezelsbruggetje — in handschrift, buiten de dia om.
     notes.replaceChildren(...scenes.slice(0, index + 1).map((scene, i) => el("div",
-      { class: "lesson-note-block" },
+      { class: scene.aside ? "lesson-note-block aside" : "lesson-note-block" },
+      scene.aside ? el("span", { class: "lesson-aside-tag" }, scene.aside) : null,
       el("button", {
         class: "lesson-note", "aria-current": i === index ? "step" : null,
         onclick: () => playScene(i),
@@ -488,10 +592,16 @@ export function mountLesson(main, ctx) {
     // Wie met het toetsenbord op een knop staat, bedient die knop: spatie hoort daar
     // bij de knop en niet bij de speler, anders kan een toetsenbordgebruiker geen
     // enkele knop in de balk meer indrukken.
+    if (event.key === "Escape") {
+      if (selecting) { event.preventDefault(); setSelecting(false); return; }
+      if (cinema) { event.preventDefault(); showFull(false); return; }
+    }
+    // Spatie pauzeert en speelt af, ook vlak nadat de muis een knop aanraakte: die
+    // knop houdt de focus, en anders zou spatie die knop nog eens indrukken.
+    // preventDefault() hier voorkomt dat; met Enter blijft elke knop bedienbaar.
+    if (event.key === " " && node?.tagName !== "SELECT") { event.preventDefault(); toggle(); return; }
     if (node && node !== seek && node !== document.body
         && ["BUTTON", "SELECT", "A", "SUMMARY"].includes(node.tagName)) return;
-    if (event.key === "Escape" && cinema) { event.preventDefault(); showFull(false); return; }
-    if (event.key === " ") { event.preventDefault(); toggle(); }
     else if (event.key === "ArrowLeft") { event.preventDefault(); event.shiftKey ? step(-1) : nudge(-5); }
     else if (event.key === "ArrowRight") { event.preventDefault(); event.shiftKey ? step(1) : nudge(5); }
   }
@@ -518,12 +628,11 @@ export function mountLesson(main, ctx) {
   loadPage(page);
 }
 
-// Vragen blijven bij hun dia. Elke vraag gaat met de exacte scene mee waarop de
-// student pauzeerde, ook na terugspoelen of doorklikken.
-function lessonChat(ctx, current, pause) {
-  const turns = [];
-  let cancel = null;
-  let generation = 0;
+// Vragen blijven bij hun dia. De vraag gaat mee met de scene waarop de student
+// pauzeerde; het antwoord komt terug als scenes die de docent uitspreekt, dus hier
+// staat alleen wat er gevraagd en gezegd is, om terug te kunnen lezen.
+function lessonChat(onAsk, pause) {
+  let last = "";
   const messages = el("div", { class: "lesson-messages" });
   const input = el("input", { class: "field", placeholder: t("lesson_ask_ph"),
     "aria-label": t("exercise_ask"), required: true, onfocus: pause });
@@ -532,36 +641,22 @@ function lessonChat(ctx, current, pause) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     const question = input.value.trim();
-    const { scene, page, language } = current();
-    if (!scene || cancel || !question) return;
-    pause();
-    const ticket = generation;
-    send.disabled = input.disabled = true;
-    const answer = el("div", { class: "md", role: "status" }, t("thinking"));
-    const exchange = el("div", { class: "lesson-exchange" }, el("strong", {}, question), answer);
-    messages.append(exchange);
-    const renderer = createStreamRenderer(answer);
-    const history = [...turns.slice(-8), { role: "assistant", content: scene.narration + "\n" + scene.note }];
-    const finish = () => { cancel = null; send.disabled = input.disabled = false; };
-    cancel = api.explainStream({ file_hash: ctx.hash, page_index: page, language, question, history }, {
-      onDelta(text) { if (ticket === generation) renderer.append(text); },
-      onDone() {
-        if (ticket !== generation) return;
-        renderer.finish();
-        turns.push({ role: "user", content: question }, { role: "assistant", content: renderer.text });
-        input.value = "";
-        finish();
-      },
-      onError(error) {
-        if (ticket !== generation) return;
-        answer.textContent = error.message;
-        finish();
-      },
-    });
+    if (!question) return;
+    input.value = "";
+    onAsk(question);
   });
-  return { form, reset() {
-    generation++;
-    cancel?.(); cancel = null; turns.length = 0;
-    messages.replaceChildren(); input.value = ""; send.disabled = input.disabled = false;
-  } };
+  return {
+    form,
+    lastAnswer: () => last,
+    busy(on) { send.disabled = input.disabled = on; },
+    open(question, isRegion) {
+      const answer = el("p", { class: "lesson-answer", role: "status" }, t("lesson_asking"));
+      messages.append(el("div", { class: "lesson-exchange" },
+        el("strong", {}, isRegion ? el("span", { class: "chip accent" }, t("region_chip")) : null,
+          " ", question), answer));
+      return answer;
+    },
+    answer(node, text) { node.textContent = text; last = text; },
+    reset() { messages.replaceChildren(); input.value = ""; last = ""; this.busy(false); },
+  };
 }

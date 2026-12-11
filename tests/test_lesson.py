@@ -276,3 +276,60 @@ def test_read_aloud_skips_the_dead_cloud_voice_after_one_failure(monkeypatch):
     assert media._speech("Hallo", "nl-NL")[1] == "audio/wav"
     # De tweede keer wacht niemand meer op de handshake die toch mislukt.
     assert len(tried) == 1
+
+
+def test_a_question_during_the_lecture_comes_back_as_spoken_scenes(
+        client, uploaded_doc, plan_calls, monkeypatch):
+    """Een vraag levert scenes op, geen lap tekst: de docent vertelt het antwoord."""
+    def generate(*args, **kwargs):
+        return lesson.Aside(scenes=[lesson.Scene(
+            narration="Dat komt door de weerstand. Kijk maar.", note="Weerstand",
+            board=["R ~ 1 / r⁴"], marks=[lesson.Mark(anchor=0, kind="underline", at=1)])])
+    monkeypatch.setattr(lesson.core, "generate_structured", generate)
+    file_hash, headers = uploaded_doc
+    response = client.post("/lesson/aside", headers=headers, json={
+        "file_hash": file_hash, "page_index": 0, "question": "Waarom is dat zo?"})
+    assert response.status_code == 200, response.text
+    scene = response.json()["scenes"][0]
+    assert scene["board"] == ["R ~ 1 / r⁴"]
+    assert scene["marks"] and scene["marks"][0]["kind"] == "underline"
+
+
+def test_a_selected_region_is_sent_along_enlarged(client, uploaded_doc, plan_calls, monkeypatch,
+                                                 tmp_path):
+    """Bij een kader gaat de uitsnede mee: details in een grafiek zijn anders te klein."""
+    from PIL import Image
+    slide = tmp_path / "dia.png"
+    Image.new("RGB", (800, 600), "white").save(slide)
+    monkeypatch.setattr(lesson.core, "ensure_slide_image", lambda *a, **k: slide)
+    seen = {}
+
+    def generate(contents, prompt, *args, **kwargs):
+        seen["images"] = sum(1 for part in contents[0].parts if getattr(part, "image_bytes", None)
+                             or getattr(part, "image_path", None))
+        seen["prompt"] = prompt
+        return lesson.Aside(scenes=[lesson.Scene(
+            narration="Hier staat de curve.", note="Curve",
+            marks=[lesson.Mark(anchor=-1, box_2d=[100, 100, 300, 300], kind="circle")])])
+    monkeypatch.setattr(lesson.core, "generate_structured", generate)
+    file_hash, headers = uploaded_doc
+    response = client.post("/lesson/aside", headers=headers, json={
+        "file_hash": file_hash, "page_index": 0,
+        "box": {"x": 0.1, "y": 0.5, "width": 0.4, "height": 0.3}})
+    assert response.status_code == 200, response.text
+    assert seen["images"] == 2                       # de hele dia én de uitsnede
+    assert "10% to 50% across" in seen["prompt"]
+
+
+def test_the_lecture_may_not_skip_a_figure():
+    prompt = lesson.build_plan_prompt(language="nl-NL", file_name="college", page_label="dia",
+                                      page_index=3, total_pages=10, previous_summary="",
+                                      incremental=False)
+    assert "every\nfigure gets at least one scene of its own" in prompt
+
+
+def test_a_lost_multiplication_sign_is_put_back():
+    """Het model leverde "CO = HR ! SV"; zo staat er onzin op het kladblok."""
+    assert lesson._tidy_board("CO = HR ! SV ↑") == "CO = HR × SV ↑"
+    assert lesson._tidy_board("Q = A*v") == "Q = A × v"
+    assert lesson._tidy_board("Let op! Dit telt") == "Let op! Dit telt"

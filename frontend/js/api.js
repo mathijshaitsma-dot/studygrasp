@@ -237,6 +237,8 @@ function streamPost(path, body, handlers, { retryOnInitialStall = false } = {}) 
 // ---------- publieke API ----------
 export const api = {
   lesson: body => post("/lesson", body),
+  // Een vraag of een kader om een deel van de dia: de docent antwoordt in scenes.
+  lessonAside: body => post("/lesson/aside", body),
   lessonVoices: () => get("/lesson/voices"),
   // De docentstem, plus de tijdmarkeringen per zin: [[ms, startteken, aantal tekens]].
   // Daarop lopen het potlood en de meelezende transcriptie mee.

@@ -28,7 +28,7 @@ from routers import lesson_speech
 
 router = APIRouter()
 
-PLAN_VERSION = "lesson-v17"
+PLAN_VERSION = "lesson-v18"
 LANGUAGE_NAMES = {"nl": "Dutch (Nederlands)", "en": "English", "fr": "French (français)",
                   "de": "German (Deutsch)", "es": "Spanish (español)"}
 MAX_PREVIOUS_CHARS = 1200
@@ -240,6 +240,31 @@ def _mark_boxes(mark: Mark, targets: list[dict]) -> list[list[float]]:
     return [own] if own else []
 
 
+def _targets_help(has_targets: bool) -> str:
+    """Hoe het model mag aanwijzen: met een nummer uit de lijst, of met een eigen kader."""
+    # Een gescande of gefotografeerde dia heeft geen tekstlaag: dan is er niets te
+    # nummeren en moet het model elk kader zelf aanwijzen.
+    box_rule = ("""  A box_2d is [ymin, xmin, ymax, xmax] on a 0 to 1000 scale over the whole image, with y
+  measured downward from the top. Look carefully and keep the box tight around what you name.
+""")
+    return ("""  The numbered list below holds every part of the slide you can point at: each text line, and
+  each figure as "[FIGURE 3-97% across, 37-93% down]", which also says where on the slide that
+  picture sits, so two pictures are never mixed up.
+  Set anchor to the number of the part you mean (anchor_end as well when a sentence runs over
+  several lines). Only numbers that are really in that list exist; when what you want to point
+  at is not in it, leave anchor at -1 and give a box_2d instead — a mark with neither is thrown
+  away, and then you point at nothing. Use kind "underline" for a text line, kind "circle" for a figure or a region,
+  and kind "arrow" for a small detail inside a figure. A "[FIGURE ...]" number covers that whole
+  picture: ring it at most once in this whole slide, in the scene where you introduce it.
+  Everywhere else — one part of a figure, one curve, one axis, one label, one cell of a table —
+  give your own box_2d around just that part.
+""" + box_rule) if has_targets else ("""  This slide has no selectable parts (it is a picture of a page), so the numbered list is empty:
+  leave anchor at -1 and give your own box_2d for everything you point at, including a line of
+  text you want to underline. Use kind "underline" for a line of text, kind "circle" for a figure
+  or a region, and kind "arrow" for a small detail.
+""" + box_rule)
+
+
 def build_plan_prompt(*, language: str, file_name: str, page_label: str, page_index: int,
                       total_pages: int, previous_summary: str, incremental: bool,
                       has_targets: bool = True) -> str:
@@ -257,33 +282,21 @@ def build_plan_prompt(*, language: str, file_name: str, page_label: str, page_in
                 "Give one bridging sentence and then teach only what is new.\n" if incremental else "")
     previous = (f"\nWhat you already taught on the previous slide (build on it, never repeat it):\n"
                 f"{previous_summary}\n" if previous_summary else "")
-    # Een gescande of gefotografeerde dia heeft geen tekstlaag: dan is er niets te
-    # nummeren en moet het model elk kader zelf aanwijzen.
-    box_rule = ("""  A box_2d is [ymin, xmin, ymax, xmax] on a 0 to 1000 scale over the whole image, with y
-  measured downward from the top. Look carefully and keep the box tight around what you name.
-""")
-    targets_help = ("""  The numbered list below holds every part of the slide you can point at: each text line, and
-  each figure as "[FIGURE 3-97% across, 37-93% down]", which also says where on the slide that
-  picture sits, so two pictures are never mixed up.
-  Set anchor to the number of the part you mean (anchor_end as well when a sentence runs over
-  several lines). Only numbers that are really in that list exist; when what you want to point
-  at is not in it, leave anchor at -1 and give a box_2d instead — a mark with neither is thrown
-  away, and then you point at nothing. Use kind "underline" for a text line, kind "circle" for a figure or a region,
-  and kind "arrow" for a small detail inside a figure. A "[FIGURE ...]" number covers that whole
-  picture: ring it at most once in this whole slide, in the scene where you introduce it.
-  Everywhere else — one part of a figure, one curve, one axis, one label, one cell of a table —
-  give your own box_2d around just that part.
-""" + box_rule) if has_targets else ("""  This slide has no selectable parts (it is a picture of a page), so the numbered list is empty:
-  leave anchor at -1 and give your own box_2d for everything you point at, including a line of
-  text you want to underline. Use kind "underline" for a line of text, kind "circle" for a figure
-  or a region, and kind "arrow" for a small detail.
-""" + box_rule)
+    targets_help = _targets_help(has_targets)
     return f"""You are the lecturer for "{file_name}", talking a single student through {page_label} {page_index + 1} of {total_pages}.
 Speak {name} the way a good teacher speaks out loud, not the way a textbook is written.
 {position}{build_up}{previous}
 Plan the moment as 1 to 6 scenes that follow each other. A title or section slide gets one short
 scene; a slide with one idea gets two or three; a dense slide with a formula or a graph may get up
 to six. Never pad: if the slide holds little, say little.
+
+A graph, diagram or drawing on this slide is never left for the student to work out alone: every
+figure gets at least one scene of its own that teaches it, and on a slide where text and a figure
+say the same thing the figure comes first. Walk it the way you would at the board — what is on each
+axis, what the curve or the arrow does, what one point means, what changes when something shifts —
+and point at the part you are naming while you say it. Only a decorative picture (a logo, a photo of
+a person, a university banner) may be passed over. Never end a slide while a figure on it has not
+been taught.
 
 For every scene write:
 - narration: exactly what you say out loud, 2 to 5 sentences. Teach instead of describing: name the
@@ -380,6 +393,155 @@ def lesson(req: LessonRequest, request: Request):
     return payload
 
 
+# =========================================================
+# ZIJSPOOR: een vraag of een kader om een deel van de dia
+# =========================================================
+# De student onderbreekt het college: hij typt een vraag of trekt een kader om een
+# grafiek. Dat antwoord hoort er niet als een lap tekst naast te staan — de docent
+# vertelt het, wijst het aan en schrijft het op zijn kladblok, precies als de rest van
+# het college. Daarom komt er hetzelfde soort scenes uit als bij een gewoon lesplan;
+# de speler schuift ze achter de scene waar de student stond.
+
+class Region(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+
+
+class AsideRequest(BaseModel):
+    file_hash: str
+    page_index: int = Field(ge=0)
+    language: str = Field(default="nl-NL", max_length=80)
+    question: str = Field(default="", max_length=600)
+    box: Region | None = None
+    # Waar de student in het college was: die zin voorkomt dat het antwoord herhaalt
+    # wat er net gezegd is.
+    context: str = Field(default="", max_length=1600)
+    style: str = Field(default="", max_length=16)
+
+
+class Aside(BaseModel):
+    scenes: list[Scene] = Field(min_length=1, max_length=3)
+
+
+def build_aside_prompt(*, language: str, question: str, box: Region | None,
+                       context: str, has_targets: bool) -> str:
+    name = LANGUAGE_NAMES[lesson_voice.language_key(language)]
+    if box:
+        where = (f"The student drew a box on the slide: it runs from {round(box.x * 100)}% to "
+                 f"{round((box.x + box.width) * 100)}% across and from {round(box.y * 100)}% to "
+                 f"{round((box.y + box.height) * 100)}% down. The second image is that box, "
+                 "enlarged. Teach what is inside it and nothing else; the whole slide is only "
+                 "context. Everything you point at lies inside that box.")
+    else:
+        where = "The student asked about this slide while you were teaching it."
+    asked = question.strip() or ("Explain this part of the slide." if box
+                                 else "Explain this slide a little further.")
+    heard = (f"\nWhat the student just heard you say:\n{context}\n"
+             "Answer as the same teacher, one breath later: build on it instead of repeating it.\n"
+             if context.strip() else "")
+    return f"""You are the lecturer, mid-lecture, and the student just interrupted you with a question.
+{where}
+{heard}
+The student's question: {asked}
+
+Answer it the way a teacher answers at the board: say it out loud, point at what you mean, and
+write the key step on your notepad. Keep it to the question — 1 scene for a short question, 2 or 3
+when it really needs a worked-out step. Answer first, then why.
+If the question is an exercise or a calculation, work it out to the final number and say that
+number out loud.
+Speak {name}.
+
+For every scene write:
+- narration: exactly what you say out loud, 2 to 5 sentences, in ordinary spelling, no markdown and
+  no formulas written as symbols: say them ("the fourth power of the radius"). A foreign term keeps
+  its own spelling here ("shear stress"); respelling belongs in spoken.
+- spoken: narration again letter for letter, with only foreign words respelled so a {name} voice
+  says them right ("cardiac output" -> "kardiek autpoet"). Same sentences, same order. Leave it
+  empty when there is no foreign word.
+- note: 2 to 6 words, the heading of this answer on the notepad.
+- board: 0 to 3 short lines (at most 40 characters) you write on your notepad while answering: the
+  step, the formula, the number. Greek letters and signs as themselves (η, Δ, ≈, ↑).
+- marks: 1 to 3 things you point at while talking, each with `at`, the zero-based sentence number
+  during which the pencil draws.
+{_targets_help(has_targets)}  Never point at the same thing twice; point at another part of it instead.
+  kind "none" is only for an answer that is about nothing visible on the slide at all.
+
+Return only the JSON described by the schema."""
+
+
+def aside_key(req: AsideRequest) -> str:
+    box = [round(getattr(req.box, f), 4) for f in ("x", "y", "width", "height")] if req.box else []
+    return core.sha256_text(json.dumps([PLAN_VERSION, "aside", req.file_hash, req.page_index,
+                                        lesson_voice.language_key(req.language),
+                                        req.question.strip().lower(), box], ensure_ascii=False))
+
+
+@router.post("/lesson/aside")
+def lesson_aside(req: AsideRequest, request: Request):
+    uid = auth.require_user_id(request)
+    core.ensure_document_exists(uid, req.file_hash)
+    _, texts = core.get_document_texts(req.file_hash)
+    if req.page_index >= len(texts):
+        core.raise_api_error(400, "INVALID_PAGE_INDEX", "Deze dia bestaat niet.")
+    key = aside_key(req)
+    core.quota_gate(request, cost=1, unlock_key=f"lesson-aside:{key}")
+    cached = core.cache_store.get_json("ai_cache", key)
+    if cached:
+        lesson_speech.prewarm(_speech_texts(cached["scenes"]), req.language, style=req.style)
+        return cached
+
+    image = core.ensure_slide_image(req.file_hash, req.page_index, "ai")
+    if not image:
+        core.raise_api_error(422, "SLIDE_UNAVAILABLE", "Deze dia kan nog niet worden weergegeven.")
+    pdf = core.get_pdf_for_document(req.file_hash)
+    targets = []
+    if pdf:
+        with fitz.open(pdf) as doc:
+            targets = text_targets(doc[req.page_index])
+    parts = [core.image_part(image)]
+    if req.box:
+        crop = _crop_slide(image, req.box)
+        if crop:
+            parts.append(core.ai_engine.image_part_bytes(crop, "image/png"))
+    parts.append(core.text_part(
+        "Parts of this slide you can point at, numbered from 0: "
+        + json.dumps([t["text"] for t in targets], ensure_ascii=False)))
+    result = core.generate_structured(
+        [core.Message(role="user", parts=parts)],
+        build_aside_prompt(language=req.language, question=req.question, box=req.box,
+                           context=req.context, has_targets=bool(targets)),
+        Aside, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
+    scenes, _counts = assemble_scenes(result.scenes, targets)
+    payload = {"scenes": scenes, "page_index": req.page_index,
+               "language": lesson_voice.language_key(req.language)}
+    core.cache_store.put_json("ai_cache", key, payload)
+    lesson_speech.prewarm(_speech_texts(scenes), req.language, style=req.style)
+    return payload
+
+
+def _crop_slide(image_path, box: Region) -> bytes | None:
+    """Het gekozen stuk van de dia, uitvergroot: details in een grafiek zijn anders te klein."""
+    import io
+
+    from PIL import Image
+    try:
+        with Image.open(image_path) as img:
+            width, height = img.size
+            left, top = int(box.x * width), int(box.y * height)
+            right = min(width, int((box.x + box.width) * width))
+            bottom = min(height, int((box.y + box.height) * height))
+            if right - left < 8 or bottom - top < 8:
+                return None
+            buf = io.BytesIO()
+            img.crop((left, top, right, bottom)).save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:
+        core.logger.exception("Uitsnede van de dia mislukt")
+        return None
+
+
 def _speech_texts(scenes) -> list[tuple[str, str]]:
     """(wat de stem zegt, wat de student leest) per scene, voor het voorbereiden."""
     return [(scene.get("spoken") or scene["narration"],
@@ -415,10 +577,39 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
         core.text_part("Parts of this slide you can point at, numbered from 0: " + labels)])],
         prompt, Lesson, candidate_mode="responsive", attempt_timeout_s=30, total_timeout_s=95)
 
+    scenes, counts = assemble_scenes(result.scenes, targets)
+    blind = sum(1 for scene in scenes if not scene["marks"])
+    if blind or any(counts.values()):
+        # Zichtbaar in het log, want dit is precies wat een college saai maakt: de
+        # docent praat wel, maar wijst niets aan. De reden erbij, zodat duidelijk is
+        # of het model geen kader gaf, een ongeldig kader, of hetzelfde kader opnieuw.
+        core.logger.info("Lesplan dia %s: %s van %s scenes zonder aanwijzing "
+                         "(ongeldig %s, herhaald %s, geweigerd %s)",
+                         req.page_index + 1, blind, len(scenes), counts["invalid"],
+                         counts["repeated"], counts["refused"])
+    return {"scenes": scenes, "page_index": req.page_index,
+            "language": lesson_voice.language_key(req.language)}
+
+
+# "CO = HR ! SV" kwam zo uit het model: een maalteken dat onderweg sneuvelde. Op het
+# kladblok staat dan een formule die nergens op slaat, dus zetten we hem terug.
+STAR = re.compile(r"(?<=[\w\)\]])\s?\*\s?(?=[\w\(])")
+# Een uitroepteken telt alleen als maalteken tussen twee symbolen in een formule
+# ("CO = HR ! SV"); "Let op! Dit telt" blijft gewoon staan.
+BANG = re.compile(r"(?<=[A-Z0-9)\]])\s?!(?!=)\s?(?=[A-Za-z(\u0370-\u03ff])")
+
+
+def _tidy_board(line: str) -> str:
+    line = STAR.sub(" × ", line.strip())
+    return BANG.sub(" × ", line) if "=" in line else line
+
+
+def assemble_scenes(raw_scenes, targets: list[dict]) -> tuple[list[dict], dict]:
+    """De scenes van het model nalopen: aanwijzingen omzetten in kaders en wegen wat niet klopt."""
     scenes = []
     invalid = repeated = refused = 0
     drawn: list[list[float]] = []
-    for scene in result.scenes:
+    for scene in raw_scenes:
         spoken = lesson_voice.sentences(scene.narration)
         marks = []
         for mark in scene.marks:
@@ -449,16 +640,7 @@ def build_lesson(req: LessonRequest, meta: dict, total_pages: int) -> dict:
         if spoken_text and (spoken_text == narration
                             or len(lesson_voice.sentences(spoken_text)) != len(spoken)):
             spoken_text = ""
-        board = [line.strip() for line in scene.board if line and line.strip()][:3]
+        board = [_tidy_board(line) for line in scene.board if line and line.strip()][:3]
         scenes.append({"narration": narration, "spoken": spoken_text,
                        "note": scene.note.strip(), "board": board, "marks": marks})
-    blind = sum(1 for scene in scenes if not scene["marks"])
-    if blind or invalid or repeated or refused:
-        # Zichtbaar in het log, want dit is precies wat een college saai maakt: de
-        # docent praat wel, maar wijst niets aan. De reden erbij, zodat duidelijk is
-        # of het model geen kader gaf, een ongeldig kader, of hetzelfde kader opnieuw.
-        core.logger.info("Lesplan dia %s: %s van %s scenes zonder aanwijzing "
-                         "(ongeldig %s, herhaald %s, geweigerd %s)",
-                         req.page_index + 1, blind, len(scenes), invalid, repeated, refused)
-    return {"scenes": scenes, "page_index": req.page_index,
-            "language": lesson_voice.language_key(req.language)}
+    return scenes, {"invalid": invalid, "repeated": repeated, "refused": refused}
