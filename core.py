@@ -1087,7 +1087,12 @@ def build_system_instruction(
             "(detect it from the slide). If the slide is mixed-language, use the dominant language."
         )
     else:
-        language_rule = f"Write your ENTIRE response in {language}, regardless of the slide's language."
+        language_rule = (
+            f"Write the entire answer in {language}, including headings and bullet points. "
+            "The slide images, extracted text and previous answers are source material and "
+            "do not determine the answer language. Translate the explanation while preserving "
+            "standard scientific names, formulas and necessary technical terms."
+        )
 
     detail_rule = {
         "short": (
@@ -1700,6 +1705,45 @@ def _markdown_word_count(markdown: str) -> int:
     return len(_EXPLANATION_WORD_RE.findall(markdown or ""))
 
 
+_ENGLISH_PROSE_WORDS = frozenset(
+    "the and is are was were that this these those with which they their when where "
+    "have has from because while into can will its between through than there".split()
+)
+_DUTCH_PROSE_WORDS = frozenset(
+    "de het een van voor door met zijn wordt worden deze dit die als dat en je "
+    "kunnen bijvoorbeeld waardoor daarom terwijl tussen omdat naar vanuit".split()
+)
+
+
+def _needs_dutch_explanation(language: str) -> bool:
+    return language.strip().casefold() in {"nederlands", "dutch", "nl", "nl-nl", "nl-be"}
+
+
+def explanation_matches_language(markdown: str, language: str) -> bool:
+    """Reject clearly English prose in Dutch explanations, but allow source terms."""
+    if not _needs_dutch_explanation(language):
+        return True
+    prose = re.sub(r'`[^`]*`|\$[^$]*\$|“[^”]*”|"[^"]*"|https?://\S+', " ", markdown)
+    words = _EXPLANATION_WORD_RE.findall(prose.casefold())
+    english = [word for word in words if word in _ENGLISH_PROSE_WORDS]
+    dutch = sum(word in _DUTCH_PROSE_WORDS for word in words)
+    return not (len(english) >= 3 and len(set(english)) >= 2 and len(english) >= 3 * max(1, dutch))
+
+
+def _ensure_explanation_language(candidate, contents: list[Message], system_instruction: str,
+                                 markdown: str, language: str) -> str:
+    if explanation_matches_language(markdown, language):
+        return markdown
+    repaired = _sanitize_interactive_markdown(strip_wrapping_fences(candidate.generate(
+        contents, system_instruction + "\n\nSchrijf de volledige uitleg in het Nederlands. "
+        "Vertaal ook kopjes en uitleg bij de afbeelding. Behoud de gekozen lengte. "
+        "Geef uitsluitend de Nederlandse uitleg terug.", TEMPERATURE,
+    )))
+    if not _valid_interactive_markdown(repaired) or not explanation_matches_language(repaired, language):
+        raise RuntimeError("Model gaf Engelse uitleg bij de instelling Nederlands")
+    return repaired
+
+
 def _minimum_explanation_words(req: "ExplainRequest", incremental_slide: bool) -> int:
     """Ondergrens voor gewone uitleg; onthullingsdia's mogen bewust kort blijven."""
     if incremental_slide or req.question or req.history or req.mode == "study":
@@ -1732,7 +1776,8 @@ repair, or print a word count. Return only the replacement explanation.
 def generate_markdown(contents: list[Message], system_instruction: str,
                       interactive: bool = False, responsive: bool = False,
                       minimum_words: int = 0,
-                      max_candidates: Optional[int] = None) -> tuple[str, str]:
+                      max_candidates: Optional[int] = None,
+                      explanation_language: str = "auto") -> tuple[str, str]:
     """Niet-streamend genereren, met automatische provider-fallback. Geeft (markdown, model) terug."""
     errors: list[Exception] = []
     candidate_list = ai_engine.candidates(interactive=interactive, responsive=responsive)
@@ -1752,6 +1797,9 @@ def generate_markdown(contents: list[Message], system_instruction: str,
                     raise RuntimeError("Model gaf alleen interne metadata of een onvolledige uitleg")
                 markdown = _repair_short_explanation(
                     candidate, contents, system_instruction, markdown, minimum_words,
+                )
+                markdown = _ensure_explanation_language(
+                    candidate, contents, system_instruction, markdown, explanation_language,
                 )
             ai_engine.report_success(candidate, latency_ms=(time.perf_counter() - started) * 1000)
             return markdown, candidate.label
@@ -1785,12 +1833,14 @@ def stream_markdown(
     interactive: bool = False,
     minimum_words: int = 0,
     on_first_delta: Optional[Callable[[], None]] = None,
+    explanation_language: str = "auto",
 ) -> Iterator[str]:
     """SSE-generator met provider-fallback. Events: start / delta / done / error.
     Het start-event komt direct, zodat de frontend meteen weet dat de
     verbinding staat en 'de AI kijkt naar de dia' kan tonen."""
     errors: list[Exception] = []
     first_delta_notified = False
+    validate_dutch = _needs_dutch_explanation(explanation_language)
 
     def notify_first_delta() -> None:
         nonlocal first_delta_notified
@@ -1821,6 +1871,7 @@ def stream_markdown(
                 AI_FIRST_TOKEN_TIMEOUT_S,
             )
             internal_reasoning = False
+            heartbeat_at = started
             for text in _clean_markdown_stream(provider_chunks):
                 text = repair_mojibake(text)
                 if text:
@@ -1833,9 +1884,11 @@ def stream_markdown(
                     # Voor uitleg met een woordvloer houden we de eerste versie
                     # lokaal vast. Alleen zo kan een te korte versie één keer
                     # worden vervangen zonder dubbele tekst in de browser.
-                    if minimum_words > 0:
+                    if minimum_words > 0 or validate_dutch:
                         notify_first_delta()
-                        pending += text
+                        if time.perf_counter() - heartbeat_at >= 2:
+                            yield sse_event({"type": "waiting"})
+                            heartbeat_at = time.perf_counter()
                         continue
                     if sent_text:
                         notify_first_delta()
@@ -1866,6 +1919,9 @@ def stream_markdown(
                     raise RuntimeError("Model gaf alleen interne metadata of een onvolledige uitleg")
                 markdown = _repair_short_explanation(
                     candidate, contents, system_instruction, markdown, minimum_words,
+                )
+                markdown = _ensure_explanation_language(
+                    candidate, contents, system_instruction, markdown, explanation_language,
                 )
                 if not sent_text:
                     notify_first_delta()
@@ -2244,7 +2300,10 @@ def prefetch_one_page(user_id: str, base_req: ExplainRequest, page_index: int) -
             "stream": False, "force_refresh": False,
         })
         cache_key = explanation_cache_key_for(req)
-        if not cache_key or load_explanation_cache(cache_key):
+        if not cache_key:
+            return
+        cached = load_explanation_cache(cache_key)
+        if cached and cached.get("markdown") and explanation_matches_language(cached["markdown"], req.language):
             return
         _, claimed = claim_generation(cache_key)
         if not claimed:
@@ -2262,6 +2321,7 @@ def prefetch_one_page(user_id: str, base_req: ExplainRequest, page_index: int) -
                 markdown, model_name = generate_markdown(
                     prepared["contents"], prepared["system_instruction"], interactive=True,
                     minimum_words=prepared["minimum_words"], max_candidates=1,
+                    explanation_language=req.language,
                 )
                 save_explanation_cache(cache_key, markdown, model_name, prepared["used_vision"])
                 logger.info("Prefetch klaar: pagina %s van %s", page_index + 1, req.file_hash[:12])

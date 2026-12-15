@@ -15,10 +15,13 @@ router = APIRouter()
 # geven we het wachten op en genereren we het gewoon zelf.
 DEDUP_WAIT_SECONDS = 6
 DEDUP_HEARTBEAT_SECONDS = 2
+REFRESH_WAIT_SECONDS = 24
 
 
 def _usable_cached_explanation(cached: Optional[dict], req: ExplainRequest) -> bool:
     if not cached or not cached.get("markdown"):
+        return False
+    if not explanation_matches_language(cached["markdown"], req.language):
         return False
     if req.question or req.history:
         return True
@@ -88,7 +91,6 @@ def explain(req: ExplainRequest, background_tasks: BackgroundTasks, request: Req
     if req.stream:
         def stream_with_dedup() -> Iterator[str]:
             claimed = False
-            takeover = False
             next_prefetch_started = False
 
             def start_next_prefetch() -> None:
@@ -112,14 +114,15 @@ def explain(req: ExplainRequest, background_tasks: BackgroundTasks, request: Req
                         # niet opnieuw vanaf het moment waarop de gebruiker de
                         # dia opent. Een al vijf seconden lopende taak krijgt dus
                         # nog hooguit één seconde voorrang.
-                        remaining = max(0.0, DEDUP_WAIT_SECONDS - generation_age(cache_key))
+                        remaining = (REFRESH_WAIT_SECONDS if req.force_refresh else
+                                     max(0.0, DEDUP_WAIT_SECONDS - generation_age(cache_key)))
                         deadline = time.monotonic() + remaining
                         while remaining > 0 and not event.wait(timeout=min(DEDUP_HEARTBEAT_SECONDS, remaining)):
                             if time.monotonic() >= deadline:
                                 break
                             yield sse_event({"type": "waiting"})
                             remaining = max(0.0, deadline - time.monotonic())
-                        cached = load_explanation_cache(cache_key)
+                        cached = None if req.force_refresh else load_explanation_cache(cache_key)
                         if _usable_cached_explanation(cached, req):
                             start_next_prefetch()
                             yield sse_event({"type": "delta", "text": cached["markdown"]})
@@ -127,13 +130,17 @@ def explain(req: ExplainRequest, background_tasks: BackgroundTasks, request: Req
                             return
                         # De andere generatie is mislukt of duurde te lang: zelf proberen.
                         event, claimed = claim_generation(cache_key)
-                        takeover = not claimed
+                        if req.force_refresh and not claimed:
+                            yield sse_event({"type": "error", "code": "AI_GENERATION_BUSY",
+                                             "message": "Er loopt nog een generatie voor deze dia. Probeer het opnieuw."})
+                            return
                 yield from stream_markdown(
                     prepared["contents"], prepared["system_instruction"],
-                    cache_key if (claimed or takeover) else None,
+                    cache_key if claimed else None,
                     prepared["used_vision"], interactive=True,
                     minimum_words=prepared["minimum_words"],
                     on_first_delta=start_next_prefetch,
+                    explanation_language=req.language,
                 )
             finally:
                 if claimed:
@@ -151,9 +158,10 @@ def explain(req: ExplainRequest, background_tasks: BackgroundTasks, request: Req
         if cache_key:
             event, claimed = claim_generation(cache_key)
             if not claimed:
-                remaining = max(0.0, DEDUP_WAIT_SECONDS - generation_age(cache_key))
+                remaining = (REFRESH_WAIT_SECONDS if req.force_refresh else
+                             max(0.0, DEDUP_WAIT_SECONDS - generation_age(cache_key)))
                 event.wait(timeout=remaining)
-                cached = load_explanation_cache(cache_key)
+                cached = None if req.force_refresh else load_explanation_cache(cache_key)
                 if _usable_cached_explanation(cached, req):
                     if not req.question and not req.history:
                         prefetch_ahead(uid, req, total_pages)
@@ -165,11 +173,15 @@ def explain(req: ExplainRequest, background_tasks: BackgroundTasks, request: Req
                         "used_vision": cached.get("used_vision", True),
                     }
                 event, claimed = claim_generation(cache_key)
+                if req.force_refresh and not claimed:
+                    raise_api_error(409, "AI_GENERATION_BUSY",
+                                    "Er loopt nog een generatie voor deze dia. Probeer het opnieuw.")
         markdown, model_name = generate_markdown(
             prepared["contents"], prepared["system_instruction"], interactive=True,
             minimum_words=prepared["minimum_words"],
+            explanation_language=req.language,
         )
-        if cache_key:
+        if cache_key and claimed:
             save_explanation_cache(cache_key, markdown, model_name, prepared["used_vision"])
         if not req.question and not req.history:
             prefetch_ahead(uid, req, total_pages)

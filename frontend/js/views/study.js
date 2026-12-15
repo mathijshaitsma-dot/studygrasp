@@ -234,6 +234,7 @@ export async function renderWorkspace(root, fileHash, tab = "study", pageOverrid
 function mountStudy(main, ctx) {
   const { doc, hash } = ctx;
   let activeAbort = null;   // lopende uitleg-stream
+  let explanationRequest = 0;
   let chatAbort = null;     // lopende chat/regio-stream
   let attachPreviewUrl = "";
 
@@ -1371,6 +1372,9 @@ function mountStudy(main, ctx) {
   }
 
   async function loadExplanation(forceRefresh = false, invalidRetry = false) {
+    const requestId = ++explanationRequest;
+    const isCurrent = () => requestId === explanationRequest;
+    refreshBtn.disabled = forceRefresh;
     activeAbort?.();
     stopSpeech();
     chatBox.replaceChildren();  // chat hoort bij één dia+modus-combinatie
@@ -1393,16 +1397,15 @@ function mountStudy(main, ctx) {
             detail_level: requestDetailLevel, mode: ctx.mode,
             audience_level: prefs.audienceLevel, force_refresh: false,
           });
-          verified = data?.markdown || cached;
+          if (!isCurrent()) return;
+          verified = data?.markdown;
           if (!isValidExplanation(verified)) {
             if (!invalidRetry) return loadExplanation(true, true);
             throw new Error(t("gen_failed"));
           }
           setCachedExplain(key, verified);
-          const activeKey = explainKey(hash, ctx.page, ctx.mode, prefs.audienceLevel, activeDetailLevel(), prefs.language);
-          if (activeKey !== key) return;
         } catch (err) {
-          explainBox.replaceChildren(errorBox(err, () => loadExplanation(false)));
+          if (isCurrent()) explainBox.replaceChildren(errorBox(err, () => loadExplanation(false)));
           return;
         }
       }
@@ -1436,6 +1439,7 @@ function mountStudy(main, ctx) {
       force_refresh: forceRefresh,
     }, {
       onStart(ev) {
+        if (!isCurrent()) return;
         // Deze dia wordt al gegenereerd (meestal door de prefetch). Zeg dat,
         // in plaats van dezelfde spinner als bij gewoon laden te tonen.
         if (ev?.status === "waiting") {
@@ -1443,10 +1447,13 @@ function mountStudy(main, ctx) {
         }
       },
       onDelta(text) {
+        if (!isCurrent()) return;
         if (!started) { started = true; explainBox.replaceChildren(mdContainer); }
         renderer.append(text);
       },
       onDone(ev) {
+        if (!isCurrent()) return;
+        refreshBtn.disabled = false;
         renderer.finish();
         if (!isValidExplanation(renderer.text)) {
           if (!invalidRetry) {
@@ -1463,6 +1470,8 @@ function mountStudy(main, ctx) {
         maybePrewarm(renderer.text);
       },
       onError(err) {
+        if (!isCurrent()) return;
+        refreshBtn.disabled = false;
         explainBox.replaceChildren(errorBox(err, () => loadExplanation(forceRefresh)));
       },
     });

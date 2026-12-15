@@ -358,7 +358,7 @@ export const api = {
   billingCheckout: (plan) => post("/billing/checkout", { plan }),
   billingPortal: () => post("/billing/portal", {}),
 
-  explainStream: (body, handlers) => streamPost("/explain", body, handlers, { retryOnInitialStall: true }),
+  explainStream: (body, handlers) => streamPost("/explain", body, handlers, { retryOnInitialStall: !body.force_refresh }),
   explain: (body) => post("/explain", { ...body, stream: false }),
 
   // Haal een uitleg ALLEEN op als die al in de cache staat: de backend genereert
